@@ -8,6 +8,9 @@ namespace Server.Engines.Pathing;
 public static class PathfindRecorder
 {
     private static readonly ILogger _logger = LogFactory.GetLogger(typeof(PathfindRecorder));
+    // StringBuilder (not ValueStringBuilder) is intentional: ref structs can't be static fields,
+    // and a persistent buffer amortizes File.AppendAllText cost across FlushThreshold records.
+    // Recorder is admin-toggled and not on the production hot path.
     private static readonly StringBuilder _buffer = new();
     private const int FlushThreshold = 64;
     private static int _bufferedCount;
@@ -43,7 +46,7 @@ public static class PathfindRecorder
         }
 
         _enabled = enabled;
-        ServerConfiguration.SetSetting("pathfinding.recorder.enable", enabled.ToString());
+        ServerConfiguration.SetSetting("pathfinding.recorder.enable", enabled);
     }
 
     public static void RecordIfEnabled(
