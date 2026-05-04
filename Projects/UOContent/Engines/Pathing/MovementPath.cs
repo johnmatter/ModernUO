@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
+using Server.Engines.Pathing;
 using Server.Items;
+using Server.Mobiles;
 using Server.PathAlgorithms;
 using Server.PathAlgorithms.FastAStar;
 using Server.Spells;
@@ -37,6 +39,19 @@ namespace Server
                 {
                     Directions = alg.Find(m, map, start, goal);
                 }
+
+                if (PathfindRecorder.Enabled && m is BaseCreature bc)
+                {
+                    PathfindRecorder.RecordIfEnabled(
+                        map.MapID,
+                        start,
+                        goal,
+                        bc.CanSwim,
+                        bc.CanFly,
+                        bc.CanOpenDoors,
+                        bc.CanMoveOverObstacles
+                    );
+                }
             }
             catch (Exception e)
             {
@@ -59,6 +74,7 @@ namespace Server
         public static void Configure()
         {
             CommandSystem.Register("Path", AccessLevel.GameMaster, Path_OnCommand);
+            PathfindRecorder.Configure();
         }
 
         [Usage("Path")]
