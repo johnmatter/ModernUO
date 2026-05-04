@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using Server.Items;
 using Server.Misc;
+using Server.Movement;
 using Server.Tests.Maps;
 using Xunit;
 
@@ -33,6 +34,7 @@ public class PathfindingTestFixture : ICollectionFixture<PathfindingTestFixture>
         World.Configure();
         Timer.Init(0);
         RaceDefinitions.Configure();
+        MovementImpl.Configure();
         World.Load();
         World.ExitSerializationThreads();
         DecayScheduler.Configure();
