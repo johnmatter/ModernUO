@@ -1,0 +1,64 @@
+using System;
+using System.IO;
+using System.Reflection;
+using Server;
+using Server.Items;
+using Server.Misc;
+using Server.Tests.Maps;
+using Xunit;
+
+namespace Server.Tests.Pathfinding;
+
+[CollectionDefinition("Sequential Pathfinding Tests", DisableParallelization = true)]
+public class PathfindingTestFixture : ICollectionFixture<PathfindingTestFixture>, IDisposable
+{
+    public PathfindingTestFixture()
+    {
+        Core.ApplicationAssembly = Assembly.GetExecutingAssembly();
+        Core.LoopContext = new EventLoopContext();
+        Core.Expansion = Expansion.EJ;
+
+        ServerConfiguration.Load(true);
+        ServerConfiguration.AssemblyDirectories.Add(Core.BaseDirectory);
+        AssemblyHandler.LoadAssemblies(["Server.dll", "UOContent.dll"]);
+
+        SkillsInfo.Configure();
+        Server.Network.NetState.Configure();
+        TestMapDefinitions.ConfigureTestMapDefinitions();
+
+        World.Configure();
+        Timer.Init(0);
+        RaceDefinitions.Configure();
+        World.Load();
+        World.ExitSerializationThreads();
+        DecayScheduler.Configure();
+
+        VerifyTrammelTileDataLoaded();
+    }
+
+    private static void VerifyTrammelTileDataLoaded()
+    {
+        var trammel = Map.Maps[1];
+        if (trammel == null)
+        {
+            throw new InvalidOperationException(
+                "Trammel (mapId=1) was not registered. Check TestMapDefinitions."
+            );
+        }
+
+        var tile = trammel.Tiles.GetLandTile(1500, 1600);
+        if (tile.ID == 0)
+        {
+            throw new InvalidOperationException(
+                $"Trammel tile data did not load — GetLandTile(1500,1600) returned ID 0. " +
+                $"Verify Distribution/Data/map1*.mul (or map1LegacyMUL.uop) is present at " +
+                $"{Path.Combine(Core.BaseDirectory, "Data")}."
+            );
+        }
+    }
+
+    public void Dispose()
+    {
+        Timer.Init(0);
+    }
+}
