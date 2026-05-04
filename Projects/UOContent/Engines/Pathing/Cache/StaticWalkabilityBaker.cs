@@ -1,5 +1,4 @@
 using System;
-using Server.Items;
 using CalcMoves = Server.Movement.Movement;
 
 namespace Server.Engines.Pathing.Cache;

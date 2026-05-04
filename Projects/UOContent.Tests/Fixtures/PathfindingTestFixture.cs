@@ -39,7 +39,28 @@ public class PathfindingTestFixture : ICollectionFixture<PathfindingTestFixture>
         World.ExitSerializationThreads();
         DecayScheduler.Configure();
 
+        // TileData's static cctor short-circuits when running under xUnit
+        // (see Server/TileData.cs:295). Force-load via reflection so LandTable/ItemTable
+        // flags are populated; without this, every tile reads as flag=None and
+        // MovementImpl.CheckMovement treats everything as walkable.
+        ForceLoadTileData();
+
         VerifyTrammelTileDataLoaded();
+    }
+
+    private static void ForceLoadTileData()
+    {
+        var loadMethod = typeof(TileData).GetMethod(
+            "Load",
+            BindingFlags.Static | BindingFlags.NonPublic
+        );
+        if (loadMethod == null)
+        {
+            throw new InvalidOperationException(
+                "TileData.Load not found via reflection — engine may have refactored."
+            );
+        }
+        loadMethod.Invoke(null, null);
     }
 
     private static void VerifyTrammelTileDataLoaded()
