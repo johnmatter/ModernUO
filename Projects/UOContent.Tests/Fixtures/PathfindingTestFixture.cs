@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Reflection;
-using Server;
 using Server.Items;
 using Server.Misc;
 using Server.Tests.Maps;
@@ -20,6 +19,11 @@ public class PathfindingTestFixture : ICollectionFixture<PathfindingTestFixture>
 
         ServerConfiguration.Load(true);
         ServerConfiguration.AssemblyDirectories.Add(Core.BaseDirectory);
+
+        var clientFiles = Environment.GetEnvironmentVariable("MODERNUO_TEST_DATA_DIR")
+                          ?? @"C:\Ultima Online Classic";
+        ServerConfiguration.DataDirectories.Add(clientFiles);
+
         AssemblyHandler.LoadAssemblies(["Server.dll", "UOContent.dll"]);
 
         SkillsInfo.Configure();

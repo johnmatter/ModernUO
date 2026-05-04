@@ -1,4 +1,3 @@
-using Server;
 using Xunit;
 
 namespace Server.Tests.Pathfinding;
