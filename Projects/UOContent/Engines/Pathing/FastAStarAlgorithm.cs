@@ -239,37 +239,53 @@ public class FastAStarAlgorithm : PathAlgorithm
             switch (i)
             {
                 default: // 0
-                    x = 0;
-                    y = -1;
-                    break;
+                    {
+                        x = 0;
+                        y = -1;
+                        break;
+                    }
                 case 1:
-                    x = 1;
-                    y = -1;
-                    break;
+                    {
+                        x = 1;
+                        y = -1;
+                        break;
+                    }
                 case 2:
-                    x = 1;
-                    y = 0;
-                    break;
+                    {
+                        x = 1;
+                        y = 0;
+                        break;
+                    }
                 case 3:
-                    x = 1;
-                    y = 1;
-                    break;
+                    {
+                        x = 1;
+                        y = 1;
+                        break;
+                    }
                 case 4:
-                    x = 0;
-                    y = 1;
-                    break;
+                    {
+                        x = 0;
+                        y = 1;
+                        break;
+                    }
                 case 5:
-                    x = -1;
-                    y = 1;
-                    break;
+                    {
+                        x = -1;
+                        y = 1;
+                        break;
+                    }
                 case 6:
-                    x = -1;
-                    y = 0;
-                    break;
+                    {
+                        x = -1;
+                        y = 0;
+                        break;
+                    }
                 case 7:
-                    x = -1;
-                    y = -1;
-                    break;
+                    {
+                        x = -1;
+                        y = -1;
+                        break;
+                    }
             }
 
             x += px;

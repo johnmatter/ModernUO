@@ -298,37 +298,53 @@ public class BitmapAStarAlgorithm : PathAlgorithm
             switch (i)
             {
                 default: // 0 N
-                    x = 0;
-                    y = -1;
-                    break;
+                    {
+                        x = 0;
+                        y = -1;
+                        break;
+                    }
                 case 1: // NE
-                    x = 1;
-                    y = -1;
-                    break;
+                    {
+                        x = 1;
+                        y = -1;
+                        break;
+                    }
                 case 2: // E
-                    x = 1;
-                    y = 0;
-                    break;
+                    {
+                        x = 1;
+                        y = 0;
+                        break;
+                    }
                 case 3: // SE
-                    x = 1;
-                    y = 1;
-                    break;
+                    {
+                        x = 1;
+                        y = 1;
+                        break;
+                    }
                 case 4: // S
-                    x = 0;
-                    y = 1;
-                    break;
+                    {
+                        x = 0;
+                        y = 1;
+                        break;
+                    }
                 case 5: // SW
-                    x = -1;
-                    y = 1;
-                    break;
+                    {
+                        x = -1;
+                        y = 1;
+                        break;
+                    }
                 case 6: // W
-                    x = -1;
-                    y = 0;
-                    break;
+                    {
+                        x = -1;
+                        y = 0;
+                        break;
+                    }
                 case 7: // NW
-                    x = -1;
-                    y = -1;
-                    break;
+                    {
+                        x = -1;
+                        y = -1;
+                        break;
+                    }
             }
 
             x += px;
@@ -396,37 +412,53 @@ public class BitmapAStarAlgorithm : PathAlgorithm
             switch (i)
             {
                 default: // 0 N
-                    x = 0;
-                    y = -1;
-                    break;
+                    {
+                        x = 0;
+                        y = -1;
+                        break;
+                    }
                 case 1: // NE
-                    x = 1;
-                    y = -1;
-                    break;
+                    {
+                        x = 1;
+                        y = -1;
+                        break;
+                    }
                 case 2: // E
-                    x = 1;
-                    y = 0;
-                    break;
+                    {
+                        x = 1;
+                        y = 0;
+                        break;
+                    }
                 case 3: // SE
-                    x = 1;
-                    y = 1;
-                    break;
+                    {
+                        x = 1;
+                        y = 1;
+                        break;
+                    }
                 case 4: // S
-                    x = 0;
-                    y = 1;
-                    break;
+                    {
+                        x = 0;
+                        y = 1;
+                        break;
+                    }
                 case 5: // SW
-                    x = -1;
-                    y = 1;
-                    break;
+                    {
+                        x = -1;
+                        y = 1;
+                        break;
+                    }
                 case 6: // W
-                    x = -1;
-                    y = 0;
-                    break;
+                    {
+                        x = -1;
+                        y = 0;
+                        break;
+                    }
                 case 7: // NW
-                    x = -1;
-                    y = -1;
-                    break;
+                    {
+                        x = -1;
+                        y = -1;
+                        break;
+                    }
             }
 
             x += px;
