@@ -111,6 +111,67 @@ public class CachedMovementCheckTests
         stub.Delete();
     }
 
+    [Theory]
+    [InlineData("britain_inn_dense", 1480, 1610, 32)]
+    [InlineData("trammel_open_plain", 1500, 1600, 32)]
+    public void TryCheck_AgreesWithMovementImpl(string label, int xStart, int yStart, int size)
+    {
+        StaticWalkabilityCache.Instance.Clear();
+        var map = Map.Maps[1];
+
+        var stub = new DefaultStubMobile();
+        stub.MoveToWorld(new Point3D(xStart, yStart, 0), map);
+
+        var disagreements = 0;
+        var samples = 0;
+        var fallthroughs = 0;
+
+        for (var x = xStart; x < xStart + size; x++)
+        {
+            for (var y = yStart; y < yStart + size; y++)
+            {
+                map.GetAverageZ(x, y, out _, out var avgZ, out _);
+                var sourceZ = (sbyte)avgZ;
+                var loc = new Point3D(x, y, sourceZ);
+
+                for (var d = 0; d < 8; d++)
+                {
+                    var dir = (Direction)d;
+                    samples++;
+
+                    var slowOk = Movement.Movement.CheckMovement(stub, map, loc, dir, out var slowZ);
+                    var fastOk = CachedMovementCheck.TryCheck(stub, map, loc, dir, out var fastZ, out var hitKind);
+
+                    if (hitKind == CheckHitKind.Fallthrough)
+                    {
+                        fallthroughs++;
+                        continue;
+                    }
+
+                    if (slowOk != fastOk)
+                    {
+                        disagreements++;
+                        continue;
+                    }
+
+                    if (slowOk && slowZ != fastZ)
+                    {
+                        disagreements++;
+                    }
+                }
+            }
+        }
+
+        stub.Delete();
+
+        Assert.Equal(0, disagreements);
+        // Sanity: at least some non-fallthrough samples in the dense region.
+        if (label == "britain_inn_dense")
+        {
+            Assert.True(samples - fallthroughs > 0);
+        }
+    }
+
     private sealed class DefaultStubMobile : Mobile
     {
         public DefaultStubMobile() { Body = 0xC9; }
