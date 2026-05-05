@@ -21,7 +21,7 @@ using Server.Mobiles;
 using CalcMoves = Server.Movement.Movement;
 using MoveImpl = Server.Movement.MovementImpl;
 
-namespace Server.PathAlgorithms.BitmapAStar;
+namespace Server.PathAlgorithms;
 
 /// <summary>
 /// Plan 2D / 2F — unified A* pathfinder. For default-walker mobiles, `GetSuccessors`
@@ -60,7 +60,7 @@ public class BitmapAStarAlgorithm : PathAlgorithm
     private const int PlaneOffset = 128;
     private const int PlaneCount = 13;
     private const int PlaneHeight = 20;
-    public static readonly PathAlgorithm Instance = new BitmapAStarAlgorithm();
+    public static readonly BitmapAStarAlgorithm Instance = new();
 
     private static readonly Direction[] _path = new Direction[AreaSize * AreaSize];
     private static readonly PathNode[] _nodes = new PathNode[NodeCount];

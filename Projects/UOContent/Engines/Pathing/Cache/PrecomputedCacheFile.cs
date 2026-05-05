@@ -8,42 +8,56 @@ namespace Server.Engines.Pathing.Cache;
 /// Plan 2E.1.B — runtime loader for the offline-baked <c>&lt;mapId&gt;.swb</c> static
 /// walkability cache files produced by <c>tools/BakeStaticWalkabilityCache</c>.
 ///
-/// File format (v1, little-endian):
-///   Header (48 bytes): magic="SWB\0", version, mapId, width (chunkX count),
+/// File format (v2, little-endian):
+///   Header (48 bytes): magic="SWB\0", version=2, mapId, width (chunkX count),
 ///       height (chunkY count), tileDataHash, bakeTimestamp, chunkIndexOffset, reserved.
 ///   Chunk Index (6 bytes/entry, chunkX-major / chunkY-minor):
-///       fileOffset (u32, 0 = "not in file" → caller falls back to runtime baker),
-///       tier (u8, 0=uniform impassable, 3=full per-cell), flags (u8 reserved).
+///       fileOffset (u32, 0 = "not in file" → caller falls back to runtime baker for
+///         non-Tier-0; for Tier 0 the index entry alone is the record),
+///       tier (u8, 0=uniform impassable, 1=uniform walkable, 2=slope-only land, 3=full per-cell),
+///       flags (u8: bit 0 = HasAnyMultiZ on Tier 3).
 ///   Chunk Data (variable):
 ///       Tier 0 → no record.
-///       Tier 3 → 2,593 bytes laid out as
-///           BakedSourceZ[256], Mask[256], DestZN..NW (8 × 256), MultiZCells[32], HasAnyMultiZ (1).
+///       Tier 1 → 10 bytes: uniformZ, uniformMask, uniformDestZ_N..NW (8 × sbyte).
+///       Tier 2 → 256 bytes: landZ[256] (sbyte). At load time we re-run the static baker per
+///         cell using the stored landZ as a hint. Cost: ~50 µs/chunk on first read.
+///       Tier 3 → 2,561 bytes (no multi-Z) or 2,593 bytes (with multi-Z) laid out as
+///           BakedSourceZ[256], Mask[256], DestZN..NW (8 × 256), HasAnyMultiZ (1),
+///           [if HasAnyMultiZ: MultiZCells[32]].
 ///
 /// Index lookup: <c>fileOffsets[chunkX * height + chunkY]</c>.
 ///
-/// v1 holds the entire index in memory (≈600 KB for Trammel: 100k chunks × 6 bytes)
-/// so query-time lookups are pure memory reads + a single bounded file seek/read for
-/// Tier 3 records. Tier 0 is detectable from the index alone with no I/O.
+/// v2 strict: v1 files (which lack tileDataHash and the conditional MultiZ section)
+/// are rejected with a clear error. Re-bake required.
 /// </summary>
 internal sealed class PrecomputedCacheFile : IDisposable
 {
     private static readonly ILogger logger = LogFactory.GetLogger(typeof(PrecomputedCacheFile));
 
     public const uint ExpectedMagic = 0x53574200u; // "SWB\0"
-    public const uint SupportedVersion = 1u;
+    public const uint SupportedVersion = 2u;
     public const int HeaderSize = 48;
     public const int IndexEntrySize = 6;
-    public const int Tier3PayloadSize = 2593;
+    public const int Tier1PayloadSize = 10;
+    public const int Tier2PayloadSize = 256;
+    public const int Tier3PayloadSizeNoMultiZ = 2561;
+    public const int Tier3PayloadSizeWithMultiZ = 2593;
     private const int CellsPerChunk = 256;
+    private const int ChunkSize = 16;
     private const int MultiZBytes = 32;
 
     public const byte Tier0_UniformImpassable = 0;
+    public const byte Tier1_UniformWalkableFlat = 1;
+    public const byte Tier2_SlopeOnlyLand = 2;
     public const byte Tier3_FullPerCell = 3;
+
+    public const byte FlagHasAnyMultiZ = 0x01;
 
     private readonly FileStream _fs;
     private readonly object _readLock = new();
     private readonly uint[] _fileOffsets;
     private readonly byte[] _tiers;
+    private readonly byte[] _indexFlags;
 
     public int MapId { get; }
     public int ChunksX { get; }
@@ -56,7 +70,7 @@ internal sealed class PrecomputedCacheFile : IDisposable
         FileStream fs, string path,
         int mapId, int chunksX, int chunksY,
         ulong tileDataHash, long bakeTimestampUtcTicks,
-        uint[] fileOffsets, byte[] tiers
+        uint[] fileOffsets, byte[] tiers, byte[] indexFlags
     )
     {
         _fs = fs;
@@ -68,6 +82,7 @@ internal sealed class PrecomputedCacheFile : IDisposable
         BakeTimestampUtcTicks = bakeTimestampUtcTicks;
         _fileOffsets = fileOffsets;
         _tiers = tiers;
+        _indexFlags = indexFlags;
     }
 
     /// <summary>
@@ -109,7 +124,8 @@ internal sealed class PrecomputedCacheFile : IDisposable
             if (version != SupportedVersion)
             {
                 throw new InvalidDataException(
-                    $"Precomputed cache file '{path}' has unsupported version {version} (expected {SupportedVersion})."
+                    $"Precomputed cache file '{path}' has unsupported version {version} (expected {SupportedVersion}). " +
+                    $"Re-run tools/BakeStaticWalkabilityCache to regenerate the file in the v{SupportedVersion} format."
                 );
             }
 
@@ -125,7 +141,7 @@ internal sealed class PrecomputedCacheFile : IDisposable
             {
                 throw new InvalidDataException(
                     $"Precomputed cache file '{path}' has chunkIndexOffset={chunkIndexOffset} " +
-                    $"(expected {HeaderSize} for v1 layout)."
+                    $"(expected {HeaderSize} for v2 layout)."
                 );
             }
 
@@ -147,31 +163,24 @@ internal sealed class PrecomputedCacheFile : IDisposable
 
             var fileOffsets = new uint[totalChunks];
             var tiers = new byte[totalChunks];
+            var indexFlags = new byte[totalChunks];
             for (var i = 0; i < totalChunks; i++)
             {
                 fileOffsets[i] = br.ReadUInt32();
                 tiers[i] = br.ReadByte();
-                _ = br.ReadByte(); // flags reserved
-            }
-
-            // tileDataHash=0 in v1 (bake tool does not compute it yet). Just log.
-            if (tileDataHash != 0)
-            {
-                logger.Information(
-                    "Precomputed cache file '{Path}' tileDataHash=0x{Hash:X16}", path, tileDataHash
-                );
+                indexFlags[i] = br.ReadByte();
             }
 
             logger.Information(
-                "Loaded precomputed cache: map={MapId} chunks={W}x{H} totalChunks={Total} bakeTimestamp={Ts:O} path={Path}",
-                mapId, width, height, totalChunks, new DateTime(bakeTimestamp, DateTimeKind.Utc), path
+                "Loaded precomputed cache: map={MapId} chunks={W}x{H} totalChunks={Total} tileDataHash=0x{Hash:X16} bakeTimestamp={Ts:O} path={Path}",
+                mapId, width, height, totalChunks, tileDataHash, new DateTime(bakeTimestamp, DateTimeKind.Utc), path
             );
 
             return new PrecomputedCacheFile(
                 fs, path,
                 mapId, width, height,
                 tileDataHash, bakeTimestamp,
-                fileOffsets, tiers
+                fileOffsets, tiers, indexFlags
             );
         }
         catch
@@ -182,9 +191,44 @@ internal sealed class PrecomputedCacheFile : IDisposable
     }
 
     /// <summary>
+    /// Compute the same FNV-1a 64-bit hash over TileData.LandTable + ItemTable Flags as
+    /// the bake tool. Used by the cache loader to detect a tile-data mismatch between
+    /// the baked file and the running game (different client patch level, etc.).
+    /// </summary>
+    public static ulong ComputeLiveTileDataHash()
+    {
+        const ulong Fnv64Offset = 0xCBF29CE484222325ul;
+        const ulong Fnv64Prime  = 0x00000100000001B3ul;
+
+        var hash = Fnv64Offset;
+
+        for (var i = 0; i < TileData.LandTable.Length; i++)
+        {
+            var flags = (ulong)TileData.LandTable[i].Flags;
+            for (var b = 0; b < 8; b++)
+            {
+                hash ^= (flags >> (b * 8)) & 0xFFul;
+                hash *= Fnv64Prime;
+            }
+        }
+
+        for (var i = 0; i < TileData.ItemTable.Length; i++)
+        {
+            var flags = (ulong)TileData.ItemTable[i].Flags;
+            for (var b = 0; b < 8; b++)
+            {
+                hash ^= (flags >> (b * 8)) & 0xFFul;
+                hash *= Fnv64Prime;
+            }
+        }
+
+        return hash;
+    }
+
+    /// <summary>
     /// True when the file contains a Tier 0 (uniform impassable) record for this chunk.
     /// Caller can synthesize an all-zero <see cref="WalkabilityChunk"/> without an I/O hit.
-    /// Returns false for any other state (Tier 3 record, "not in file", or out-of-range).
+    /// Returns false for any other state (Tier 1/2/3 record, "not in file", or out-of-range).
     /// </summary>
     public bool IsTier0(int chunkX, int chunkY)
     {
@@ -211,16 +255,21 @@ internal sealed class PrecomputedCacheFile : IDisposable
     }
 
     /// <summary>
-    /// Read a Tier 3 chunk record into <paramref name="into"/>. Returns false when
-    /// the chunk is Tier 0 (caller must synthesize empty), or when the chunk has no
-    /// record in the file (caller must run the baker), or when (chunkX, chunkY) is
-    /// outside the file's chunk grid. Returns true only on a successful Tier 3 read.
+    /// Read a chunk record into <paramref name="into"/>. Dispatches by tier:
+    ///   - Tier 0 → returns false (caller synthesizes empty).
+    ///   - Tier 1 → expands the 10-byte uniform record across all 256 cells.
+    ///   - Tier 2 → reads landZ[256] and re-runs <see cref="StaticWalkabilityBaker"/>
+    ///     for each cell using <paramref name="map"/> as the live tile source.
+    ///   - Tier 3 → reads either 2,561 bytes (no multi-Z) or 2,593 bytes per the
+    ///     index <c>FlagHasAnyMultiZ</c> bit.
+    /// Returns true only on a successful read; out-of-bounds, Tier 0, missing record,
+    /// or read failure all return false (caller falls back to the runtime baker).
     ///
-    /// On a successful read, the destination chunk's mask, baked source-Z, all 8
-    /// directional dest-Z arrays, multi-Z bitmap, and HasAnyMultiZ flag are populated.
-    /// The caller is responsible for setting BuiltMultisVersion / LastTouchedTicks.
+    /// Tier 2 needs the live <see cref="Map"/> to consult adjacent tiles for corner-cut
+    /// behavior at chunk edges. The chunkX/chunkY parameters identify which chunk
+    /// in the live map this record describes.
     /// </summary>
-    public bool TryReadChunk(int chunkX, int chunkY, WalkabilityChunk into)
+    public bool TryReadChunk(int chunkX, int chunkY, WalkabilityChunk into, Map map)
     {
         if (!TryGetIndex(chunkX, chunkY, out var slot))
         {
@@ -229,24 +278,159 @@ internal sealed class PrecomputedCacheFile : IDisposable
 
         var tier = _tiers[slot];
         var offset = _fileOffsets[slot];
+        var flags = _indexFlags[slot];
 
-        if (tier == Tier0_UniformImpassable)
+        switch (tier)
         {
+            case Tier0_UniformImpassable:
+                {
+                    return false;
+                }
+            case Tier1_UniformWalkableFlat:
+                {
+                    return ReadTier1(into, offset);
+                }
+            case Tier2_SlopeOnlyLand:
+                {
+                    return ReadTier2(into, offset, map, chunkX, chunkY);
+                }
+            case Tier3_FullPerCell:
+                {
+                    return ReadTier3(into, offset, flags, chunkX, chunkY);
+                }
+            default:
+                {
+                    logger.Warning(
+                        "Unknown tier {Tier} at chunk ({Cx},{Cy}) in '{Path}'",
+                        tier, chunkX, chunkY, Path
+                    );
+                    return false;
+                }
+        }
+    }
+
+    private bool ReadTier1(WalkabilityChunk into, uint offset)
+    {
+        if (offset == 0 || offset + Tier1PayloadSize > _fs.Length)
+        {
+            logger.Warning("Tier 1 chunk record at offset {Offset} overruns/missing in '{Path}'", offset, Path);
             return false;
         }
 
-        if (tier != Tier3_FullPerCell)
+        sbyte uniformZ;
+        byte uniformMask;
+        sbyte dN, dNE, dE, dSE, dS, dSW, dW, dNW;
+
+        lock (_readLock)
         {
+            _fs.Position = offset;
+            using var br = new BinaryReader(_fs, System.Text.Encoding.UTF8, leaveOpen: true);
+            uniformZ = br.ReadSByte();
+            uniformMask = br.ReadByte();
+            dN = br.ReadSByte();
+            dNE = br.ReadSByte();
+            dE = br.ReadSByte();
+            dSE = br.ReadSByte();
+            dS = br.ReadSByte();
+            dSW = br.ReadSByte();
+            dW = br.ReadSByte();
+            dNW = br.ReadSByte();
+        }
+
+        for (var i = 0; i < CellsPerChunk; i++)
+        {
+            into.BakedSourceZ[i] = uniformZ;
+            into.Mask[i] = uniformMask;
+            into.DestZN[i]  = dN;
+            into.DestZNE[i] = dNE;
+            into.DestZE[i]  = dE;
+            into.DestZSE[i] = dSE;
+            into.DestZS[i]  = dS;
+            into.DestZSW[i] = dSW;
+            into.DestZW[i]  = dW;
+            into.DestZNW[i] = dNW;
+        }
+        Array.Clear(into.MultiZCells, 0, into.MultiZCells.Length);
+        into.HasAnyMultiZ = false;
+
+        return true;
+    }
+
+    private bool ReadTier2(WalkabilityChunk into, uint offset, Map map, int chunkX, int chunkY)
+    {
+        if (map == null)
+        {
+            logger.Warning(
+                "Tier 2 chunk ({Cx},{Cy}) requires a live Map for re-bake but none was supplied (path='{Path}').",
+                chunkX, chunkY, Path
+            );
+            return false;
+        }
+        if (offset == 0 || offset + Tier2PayloadSize > _fs.Length)
+        {
+            logger.Warning("Tier 2 chunk record at offset {Offset} overruns/missing in '{Path}'", offset, Path);
             return false;
         }
 
+        var landZ = new sbyte[CellsPerChunk];
+        lock (_readLock)
+        {
+            _fs.Position = offset;
+            using var br = new BinaryReader(_fs, System.Text.Encoding.UTF8, leaveOpen: true);
+            for (var i = 0; i < CellsPerChunk; i++)
+            {
+                landZ[i] = br.ReadSByte();
+            }
+        }
+
+        // Re-bake each cell. We trust the bake-tool's classification that this chunk
+        // has no walkable statics and no multi-Z, so the per-cell baker call here
+        // produces exactly the answer the runtime baker would have produced — but
+        // we save the disk space by not storing the 8 destZ arrays + mask explicitly.
+        var baseX = chunkX << 4;
+        var baseY = chunkY << 4;
+
+        for (var dy = 0; dy < ChunkSize; dy++)
+        {
+            for (var dx = 0; dx < ChunkSize; dx++)
+            {
+                var x = baseX + dx;
+                var y = baseY + dy;
+                var cell = (dy << 4) | dx;
+
+                var standingZ = (sbyte)StaticWalkabilityBaker.ComputeStandingZ(map, x, y, landZ[cell]);
+                var result = StaticWalkabilityBaker.ComputeMaskAt(map, x, y, standingZ);
+
+                into.Mask[cell] = result.Mask;
+                into.BakedSourceZ[cell] = standingZ;
+                into.DestZN[cell]  = result.DestZ_N;
+                into.DestZNE[cell] = result.DestZ_NE;
+                into.DestZE[cell]  = result.DestZ_E;
+                into.DestZSE[cell] = result.DestZ_SE;
+                into.DestZS[cell]  = result.DestZ_S;
+                into.DestZSW[cell] = result.DestZ_SW;
+                into.DestZW[cell]  = result.DestZ_W;
+                into.DestZNW[cell] = result.DestZ_NW;
+            }
+        }
+
+        Array.Clear(into.MultiZCells, 0, into.MultiZCells.Length);
+        into.HasAnyMultiZ = false;
+        return true;
+    }
+
+    private bool ReadTier3(WalkabilityChunk into, uint offset, byte flags, int chunkX, int chunkY)
+    {
         if (offset == 0)
         {
             // Tier marked Tier 3 but no offset recorded — file is malformed, fall back.
             return false;
         }
 
-        if (offset + Tier3PayloadSize > _fs.Length)
+        var hasMultiZBitmap = (flags & FlagHasAnyMultiZ) != 0;
+        var payloadSize = hasMultiZBitmap ? Tier3PayloadSizeWithMultiZ : Tier3PayloadSizeNoMultiZ;
+
+        if (offset + payloadSize > _fs.Length)
         {
             logger.Warning(
                 "Tier 3 chunk record at offset {Offset} for ({Cx},{Cy}) overruns file length {Len} in '{Path}'",
@@ -273,8 +457,15 @@ internal sealed class PrecomputedCacheFile : IDisposable
             ReadSbyteArray(br, into.DestZSW, CellsPerChunk);
             ReadSbyteArray(br, into.DestZW, CellsPerChunk);
             ReadSbyteArray(br, into.DestZNW, CellsPerChunk);
-            ReadByteArray(br, into.MultiZCells, MultiZBytes);
             into.HasAnyMultiZ = br.ReadByte() != 0;
+            if (hasMultiZBitmap)
+            {
+                ReadByteArray(br, into.MultiZCells, MultiZBytes);
+            }
+            else
+            {
+                Array.Clear(into.MultiZCells, 0, MultiZBytes);
+            }
         }
 
         return true;

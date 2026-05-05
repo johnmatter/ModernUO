@@ -1,6 +1,6 @@
 using Server.Engines.Pathing.Cache;
 using Server.Mobiles;
-using Server.PathAlgorithms.BitmapAStar;
+using Server.PathAlgorithms;
 using Xunit;
 using Xunit.Abstractions;
 

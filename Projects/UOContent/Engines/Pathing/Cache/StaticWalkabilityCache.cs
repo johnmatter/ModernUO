@@ -86,11 +86,53 @@ public sealed class StaticWalkabilityCache
                 $"Precomputed file '{path}' was baked for map {file.MapId}, expected {mapId}."
             );
         }
+
+        // tileDataHash gate: refuse to register a file baked against a different
+        // tile-data table than the one currently loaded in this process. The runtime
+        // baker will be used for every chunk on this map until the file is regenerated.
+        var liveHash = PrecomputedCacheFile.ComputeLiveTileDataHash();
+        if (file.TileDataHash != liveHash)
+        {
+            file.Dispose();
+            throw new System.IO.InvalidDataException(
+                $"Precomputed file '{path}' has tileDataHash=0x{file.TileDataHash:X16} but the live game's hash is 0x{liveHash:X16}. " +
+                $"Re-bake the file against the current tile data."
+            );
+        }
+
         if (_precomputed.TryGetValue(mapId, out var existing))
         {
             existing.Dispose();
         }
         _precomputed[mapId] = file;
+    }
+
+    /// <summary>
+    /// Variant of <see cref="LoadPrecomputed(int, string)"/> that logs and returns
+    /// false on a tile-data hash mismatch (or any other open failure) instead of
+    /// throwing. Production boot should prefer this so a stale .swb doesn't crash
+    /// the server — the runtime baker takes over for that map.
+    /// </summary>
+    public bool TryLoadPrecomputed(int mapId, string path)
+    {
+        try
+        {
+            LoadPrecomputed(mapId, path);
+            return true;
+        }
+        catch (System.IO.FileNotFoundException)
+        {
+            logger.Information("No precomputed cache file at '{Path}' — will use runtime baker for map {MapId}.", path, mapId);
+            return false;
+        }
+        catch (System.IO.InvalidDataException ex)
+        {
+            logger.Warning(
+                "Precomputed cache file '{Path}' rejected for map {MapId}: {Message}. Falling back to runtime baker.",
+                path, mapId, ex.Message
+            );
+            return false;
+        }
     }
 
     /// <summary>
@@ -360,7 +402,7 @@ public sealed class StaticWalkabilityCache
             if (!file.IsNotInFile(chunkX, chunkY))
             {
                 var chunk = new WalkabilityChunk();
-                if (file.TryReadChunk(chunkX, chunkY, chunk))
+                if (file.TryReadChunk(chunkX, chunkY, chunk, map))
                 {
                     var sector = map.GetRealSector(chunkX, chunkY);
                     chunk.BuiltMultisVersion = sector.MultisVersion;

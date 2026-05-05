@@ -7,7 +7,6 @@ using Server.Items;
 using Server.Logging;
 using Server.Mobiles;
 using Server.PathAlgorithms;
-using Server.PathAlgorithms.BitmapAStar;
 using Server.Spells;
 using Server.Targeting;
 
