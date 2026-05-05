@@ -132,4 +132,47 @@ public class StaticWalkabilityCacheLifecycleTests
         Assert.Equal(0L, stats.FallthroughMultiZ);
         Assert.Equal(0L, stats.FallthroughOffMap);
     }
+
+    [Fact]
+    public void MultiZCell_RoutesToFallthrough()
+    {
+        var cache = StaticWalkabilityCache.Instance;
+        cache.Clear();
+
+        var map = Map.Maps[1];
+
+        // Build a chunk first so it exists.
+        cache.TryGetMask(map, 1500, 1600, 10,
+            out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
+
+        // Snapshot current FallthroughMultiZ in case (1500, 1600) is naturally multi-Z
+        // in real tile data; we only assert the synthetic injection produces a delta of 1.
+        var preInjectionFallthroughMultiZ = cache.GetStats().FallthroughMultiZ;
+
+        // Inject a multi-Z bit via reflection on the resident chunk.
+        var chunksField = typeof(StaticWalkabilityCache).GetField(
+            "_chunks",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance
+        );
+        Assert.NotNull(chunksField);
+        var chunks = (System.Collections.Generic.Dictionary<long, WalkabilityChunk>)chunksField.GetValue(cache);
+
+        var key = StaticWalkabilityCacheKeyHelper.EncodeKey(map.MapID, 1500 >> 4, 1600 >> 4);
+        Assert.True(chunks.ContainsKey(key));
+        var chunk = chunks[key];
+
+        // Mark cell at (1500, 1600) within the chunk as multi-Z.
+        var cellIndex = ((1600 - ((1600 >> 4) << 4)) << 4) | (1500 - ((1500 >> 4) << 4));
+        chunk.MarkCellMultiZ(cellIndex);
+
+        var ok = cache.TryGetMask(map, 1500, 1600, 10,
+            out _, out _, out _, out _, out _, out _, out _, out _, out _,
+            out var hitKind);
+
+        Assert.False(ok);
+        Assert.Equal(CacheHitKind.Fallthrough_MultiZ, hitKind);
+
+        var stats = cache.GetStats();
+        Assert.Equal(preInjectionFallthroughMultiZ + 1L, stats.FallthroughMultiZ);
+    }
 }
