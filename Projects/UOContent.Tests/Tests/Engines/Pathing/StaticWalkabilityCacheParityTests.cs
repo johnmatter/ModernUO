@@ -35,7 +35,12 @@ public class StaticWalkabilityCacheParityTests
             for (var y = yStart; y < yStart + size; y++)
             {
                 map.GetAverageZ(x, y, out _, out var avgZ, out _);
-                var sourceZ = (sbyte)avgZ;
+
+                // Plan 2D fix: the cache bakes from the slow path's standing Z (= the Z a creature
+                // would actually stand at on this cell — paver surface for paver-over-ground, land
+                // center for bare land). Query the cache with that same Z so the source-Z guard
+                // doesn't false-positive on every paver cell.
+                var sourceZ = (sbyte)StaticWalkabilityBaker.ComputeStandingZ(map, x, y, avgZ);
 
                 var baker = StaticWalkabilityBaker.ComputeMaskAt(map, x, y, sourceZ);
 

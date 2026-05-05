@@ -299,12 +299,17 @@ public sealed class StaticWalkabilityCache
                 var cell = (dy << 4) | dx;
 
                 map.GetAverageZ(x, y, out _, out var avgZ, out _);
-                var sourceZ = (sbyte)avgZ;
 
-                var result = StaticWalkabilityBaker.ComputeMaskAt(map, x, y, sourceZ);
+                // Bake from the slow path's "standing Z" — the Z a creature actually stands at
+                // on this cell. For paver-over-ground / bridge cells, this is the SURFACE Z, not
+                // the ground avg. A* tracks `_nodes[idx].z` as the slow path's newZ (= standing Z),
+                // so the cache's BakedSourceZ must match for the source-Z guard to not over-fire.
+                var standingZ = (sbyte)StaticWalkabilityBaker.ComputeStandingZ(map, x, y, avgZ);
+
+                var result = StaticWalkabilityBaker.ComputeMaskAt(map, x, y, standingZ);
 
                 chunk.Mask[cell] = result.Mask;
-                chunk.BakedSourceZ[cell] = sourceZ;
+                chunk.BakedSourceZ[cell] = standingZ;
                 chunk.DestZN[cell]  = result.DestZ_N;
                 chunk.DestZNE[cell] = result.DestZ_NE;
                 chunk.DestZE[cell]  = result.DestZ_E;
@@ -315,9 +320,9 @@ public sealed class StaticWalkabilityCache
                 chunk.DestZNW[cell] = result.DestZ_NW;
 
                 // Multi-Z detection (Plan 2C Part 1): Z-aware reachability check.
-                // A cell is multi-Z only if >=2 surfaces are reachable from sourceZ —
+                // A cell is multi-Z only if >=2 surfaces are reachable from standingZ —
                 // mirrors the baker's CheckStaticStep filter so we don't over-mark.
-                if (CountReachableSurfaces(map, x, y, sourceZ) > 1)
+                if (CountReachableSurfaces(map, x, y, standingZ) > 1)
                 {
                     chunk.MarkCellMultiZ(cell);
                 }

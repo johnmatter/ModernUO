@@ -33,7 +33,7 @@ public static class StaticWalkabilityBaker
         }
 
         // Replicate GetStartZ for the source cell (no item list — static-only baker)
-        GetStaticStartZ(map, x, y, sourceZ, out var startZ, out var startTop);
+        GetStaticStartZ(map, x, y, sourceZ, out var startZ, out var startTop, out _);
 
         byte mask = 0;
         var destZs = new sbyte[8];
@@ -64,10 +64,25 @@ public static class StaticWalkabilityBaker
     }
 
     /// <summary>
+    /// Returns the slow path's standing-Z for a default walker at (x, y) with hint locZ.
+    /// This is the Z the creature ends up STANDING AT — typically the topmost walkable
+    /// surface that's reachable from locZ (paver Z+1 for paver-over-ground; landCenter
+    /// for bare land). Mirrors MovementImpl.Check's surface-selection logic for the
+    /// destination cell, distilled to "what Z value does the slow path return as newZ
+    /// when stepping ONTO this cell". Used by StaticWalkabilityCache to bake BakedSourceZ
+    /// correctly so A*'s tracked-per-cell Z matches the cache's bake-time assumption.
+    /// </summary>
+    public static int ComputeStandingZ(Map map, int x, int y, int locZ)
+    {
+        GetStaticStartZ(map, x, y, locZ, out _, out _, out var zCenter);
+        return zCenter;
+    }
+
+    /// <summary>
     /// Mirrors GetStartZ from MovementImpl, but static-only (no item list).
     /// Assumes default walker: CanSwim=false, CantWalk=false.
     /// </summary>
-    private static void GetStaticStartZ(Map map, int x, int y, int locZ, out int zLow, out int zTop)
+    private static void GetStaticStartZ(Map map, int x, int y, int locZ, out int zLow, out int zTop, out int zCenter)
     {
         var landTile = map.Tiles.GetLandTile(x, y);
         var flags = TileData.LandTable[landTile.ID & TileData.MaxLandValue].Flags;
@@ -80,7 +95,7 @@ public static class StaticWalkabilityBaker
 
         var considerLand = !landTile.Ignored;
 
-        var zCenter = zLow = zTop = 0;
+        zCenter = zLow = zTop = 0;
         var isSet = false;
 
         if (considerLand && !landBlocks && locZ >= landCenter)
