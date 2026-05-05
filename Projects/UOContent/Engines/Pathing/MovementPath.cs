@@ -5,8 +5,10 @@ using Server.Engines.Pathing.Cache;
 using Server.Items;
 using Server.Mobiles;
 using Server.PathAlgorithms;
+using Server.PathAlgorithms.BitmapAStar;
 using Server.PathAlgorithms.FastAStar;
 using Server.Spells;
+using Server.Systems.FeatureFlags;
 using Server.Targeting;
 
 namespace Server
@@ -34,7 +36,9 @@ namespace Server
 
             try
             {
-                var alg = OverrideAlgorithm ?? FastAStarAlgorithm.Instance;
+                var alg = OverrideAlgorithm ?? (PathfindingFeatureFlags.PathfindingUseBitmapAStar
+                    ? BitmapAStarAlgorithm.Instance
+                    : FastAStarAlgorithm.Instance);
 
                 if (alg?.CheckCondition(m, map, start, goal) == true)
                 {

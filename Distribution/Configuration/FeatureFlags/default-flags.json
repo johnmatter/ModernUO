@@ -82,5 +82,12 @@
     "Enabled": false,
     "DefaultEnabled": false,
     "Category": "Pathfinding"
+  },
+  {
+    "Key": "pathfinding_use_bitmap_astar",
+    "Description": "Use BitmapAStarAlgorithm (cache-direct) instead of FastAStarAlgorithm. Skips MovementImpl per-successor overhead for default-walker creatures. Off by default.",
+    "Enabled": false,
+    "DefaultEnabled": false,
+    "Category": "Pathfinding"
   }
 ]
