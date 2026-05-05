@@ -241,6 +241,9 @@ public sealed class StaticWalkabilityCache
         // for sourceZ == BakedSourceZ. Queries with a different source-Z would diverge from
         // the slow path. StepHeight tolerance accepts the engine's own per-step Z change
         // envelope (1-unit Z jitter from incremental movement is OK).
+        // EXPERIMENT confirmed (Plan 2D): loosening tolerance beyond StepHeight breaks parity
+        // — the cache mask was baked at BakedSourceZ exactly, and tile reachability shifts at
+        // step-height boundaries. StepHeight is the right (correctness-preserving) value.
         if (Math.Abs(sourceZ - chunk.BakedSourceZ[cellIndex]) > StepHeight)
         {
             hitKind = CacheHitKind.Fallthrough_SourceZMismatch;
