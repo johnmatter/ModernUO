@@ -46,5 +46,13 @@
 /packages/*
 /Distribution/Configuration/server-access.json
 
-# BuildTool native binaries (downloaded from GitHub Releases)
-/tools/
+# BuildTool native binaries (downloaded from GitHub Releases) — ignored by name pattern
+# (uses contents-only match `/tools/*` so we can selectively un-ignore in-repo dotnet
+# tool subprojects like BakeStaticWalkabilityCache below).
+/tools/*
+# But DO track in-repo dotnet tools (offline cache bake tool, etc.)
+!/tools/BakeStaticWalkabilityCache/
+/tools/BakeStaticWalkabilityCache/bin/
+/tools/BakeStaticWalkabilityCache/obj/
+/tools/BakeStaticWalkabilityCache/output/
+*.swb
