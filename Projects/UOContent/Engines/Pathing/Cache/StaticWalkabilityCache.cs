@@ -116,7 +116,6 @@ public sealed class StaticWalkabilityCache
             chunk = BuildChunk(map, chunkX, chunkY);
             _chunks[key] = chunk;
             built = true;
-            _missesNotBuilt++;
         }
 
         chunk.LastTouchedTicks = Core.TickCount;
@@ -143,6 +142,7 @@ public sealed class StaticWalkabilityCache
         if (built)
         {
             hitKind = CacheHitKind.Miss_NotBuilt;
+            _missesNotBuilt++;
         }
         else
         {
@@ -198,6 +198,13 @@ public sealed class StaticWalkabilityCache
         return chunk;
     }
 
+    /// <summary>
+    /// Conservative heuristic for multi-Z detection: counts walkable static + multi tiles
+    /// plus walkable land. Does NOT verify vertical separation (creature standability gap).
+    /// Over-counting is safe — false positives route the cell to the MovementImpl slow
+    /// path harmlessly. Under-counting would be dangerous (would let the cache answer
+    /// for a multi-Z cell). True multi-Z encoding is deferred to Plan 2C.
+    /// </summary>
     private static int CountWalkableSurfaces(Map map, int x, int y)
     {
         var count = 0;
