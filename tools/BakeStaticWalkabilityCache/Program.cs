@@ -1,8 +1,10 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Server;
 using Server.Engines.Pathing.Cache;
 using Server.Items;
@@ -389,15 +391,28 @@ internal static class Program
         var multiZCells = new byte[32];
         var landZ = new sbyte[CellsPerChunk];
 
-        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20);
-        using var bw = new BinaryWriter(fs);
+        // Reusable 10-byte scratch for Tier 1 uniform record (z + mask + 8 destZ).
+        // Hoisted out of the chunk loop to keep CA2014 quiet.
+        var tier1Buf = new byte[10];
 
-        // Reserve header (48 bytes) and index region by writing zeros — we'll seek back
-        // and rewrite the header at the end, and rewrite the index with real offsets.
+        // MemoryMappedFile-backed FileStream must be opened ReadWrite. The bake writer
+        // resizes (via FileStream.SetLength) as it grows and truncates back to the
+        // exact byte count on Dispose, so the on-disk file matches BinaryWriter output.
         var indexBytes = totalChunks * IndexEntrySize;
         var headerPlusIndex = HeaderSize + indexBytes;
-        bw.Write(new byte[headerPlusIndex]);
-        Debug.Assert(fs.Position == headerPlusIndex);
+
+        // Initial size: header+index + a generous data budget so we avoid resize churn
+        // during the chunk loop. Trammel post-v2 tops out near 37 MB; oversize to 256 MB.
+        // Anything larger gets handled by EnsureCapacity's exponential growth.
+        var initialSize = (long)Math.Max(256 * 1024 * 1024, headerPlusIndex + (1 << 20));
+
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+        using var writer = new BakeFileWriter(fs, initialSize);
+
+        // Reserve header (48 bytes) and index region by advancing past them — we'll
+        // seek back and rewrite the header + index with real offsets at the end.
+        writer.Seek(headerPlusIndex, SeekOrigin.Begin);
+        Debug.Assert(writer.Position == headerPlusIndex);
 
         var lastReportedPercent = -1;
 
@@ -431,21 +446,22 @@ internal static class Program
                 if (!hasAnyMultiZ && IsUniform(mask, bakedSourceZ, destZN, destZNE, destZE, destZSE, destZS, destZSW, destZW, destZNW))
                 {
                     tiers[indexSlot] = Tier1_UniformWalkableFlat;
-                    fileOffsets[indexSlot] = checked((uint)fs.Position);
+                    fileOffsets[indexSlot] = checked((uint)writer.Position);
                     indexFlags[indexSlot] = 0;
                     tier1Count++;
 
                     // Layout: uniformZ (sbyte) + uniformMask (byte) + uniformDestZ × 8 = 10 bytes
-                    bw.Write(bakedSourceZ[0]);
-                    bw.Write(mask[0]);
-                    bw.Write(destZN[0]);
-                    bw.Write(destZNE[0]);
-                    bw.Write(destZE[0]);
-                    bw.Write(destZSE[0]);
-                    bw.Write(destZS[0]);
-                    bw.Write(destZSW[0]);
-                    bw.Write(destZW[0]);
-                    bw.Write(destZNW[0]);
+                    tier1Buf[0] = (byte)bakedSourceZ[0];
+                    tier1Buf[1] = mask[0];
+                    tier1Buf[2] = (byte)destZN[0];
+                    tier1Buf[3] = (byte)destZNE[0];
+                    tier1Buf[4] = (byte)destZE[0];
+                    tier1Buf[5] = (byte)destZSE[0];
+                    tier1Buf[6] = (byte)destZS[0];
+                    tier1Buf[7] = (byte)destZSW[0];
+                    tier1Buf[8] = (byte)destZW[0];
+                    tier1Buf[9] = (byte)destZNW[0];
+                    writer.Write(tier1Buf.AsSpan());
                     continue;
                 }
 
@@ -455,18 +471,18 @@ internal static class Program
                 if (!hasAnyMultiZ && !hasAnyWalkableStatic)
                 {
                     tiers[indexSlot] = Tier2_SlopeOnlyLand;
-                    fileOffsets[indexSlot] = checked((uint)fs.Position);
+                    fileOffsets[indexSlot] = checked((uint)writer.Position);
                     indexFlags[indexSlot] = 0;
                     tier2Count++;
 
                     // Layout: landZ[256] = 256 bytes
-                    WriteSbyteArray(bw, landZ);
+                    writer.Write(MemoryMarshal.AsBytes(landZ.AsSpan()));
                     continue;
                 }
 
                 // ── Tier 3: full per-cell record ──────────────────────────────────
                 tiers[indexSlot] = Tier3_FullPerCell;
-                fileOffsets[indexSlot] = checked((uint)fs.Position);
+                fileOffsets[indexSlot] = checked((uint)writer.Position);
                 indexFlags[indexSlot] = (byte)(hasAnyMultiZ ? FlagHasAnyMultiZ : 0);
                 tier3Count++;
                 if (hasAnyMultiZ)
@@ -476,20 +492,20 @@ internal static class Program
 
                 // Layout (no multi-Z): BakedSourceZ[256], Mask[256], DestZN..NW (8 * 256), HasAnyMultiZ (1) = 2,561 bytes
                 // Layout (multi-Z):    + MultiZCells[32]                                                  = 2,593 bytes
-                WriteSbyteArray(bw, bakedSourceZ);
-                bw.Write(mask, 0, CellsPerChunk);
-                WriteSbyteArray(bw, destZN);
-                WriteSbyteArray(bw, destZNE);
-                WriteSbyteArray(bw, destZE);
-                WriteSbyteArray(bw, destZSE);
-                WriteSbyteArray(bw, destZS);
-                WriteSbyteArray(bw, destZSW);
-                WriteSbyteArray(bw, destZW);
-                WriteSbyteArray(bw, destZNW);
-                bw.Write((byte)(hasAnyMultiZ ? 1 : 0));
+                writer.Write(MemoryMarshal.AsBytes(bakedSourceZ.AsSpan()));
+                writer.Write(mask.AsSpan(0, CellsPerChunk));
+                writer.Write(MemoryMarshal.AsBytes(destZN.AsSpan()));
+                writer.Write(MemoryMarshal.AsBytes(destZNE.AsSpan()));
+                writer.Write(MemoryMarshal.AsBytes(destZE.AsSpan()));
+                writer.Write(MemoryMarshal.AsBytes(destZSE.AsSpan()));
+                writer.Write(MemoryMarshal.AsBytes(destZS.AsSpan()));
+                writer.Write(MemoryMarshal.AsBytes(destZSW.AsSpan()));
+                writer.Write(MemoryMarshal.AsBytes(destZW.AsSpan()));
+                writer.Write(MemoryMarshal.AsBytes(destZNW.AsSpan()));
+                writer.Write((byte)(hasAnyMultiZ ? 1 : 0));
                 if (hasAnyMultiZ)
                 {
-                    bw.Write(multiZCells, 0, multiZCells.Length);
+                    writer.Write(multiZCells.AsSpan(0, multiZCells.Length));
                 }
             }
 
@@ -502,14 +518,18 @@ internal static class Program
         }
 
         bakeSw.Stop();
-        var dataEnd = fs.Position;
+        var dataEnd = writer.Position;
 
-        // Rewrite header and index with real values.
-        fs.Position = 0;
-        WriteHeader(bw, mapId, chunksX, chunksY, tileDataHash, bakeTimestamp: DateTime.UtcNow.Ticks);
-        WriteIndex(bw, fileOffsets, tiers, indexFlags);
+        // Rewrite header and index with real values. Build the index in a single
+        // contiguous byte buffer (6 bytes × N entries) so we get one bulk Write
+        // instead of 3 Write calls × N entries.
+        writer.Seek(0, SeekOrigin.Begin);
+        WriteHeader(writer, mapId, chunksX, chunksY, tileDataHash, bakeTimestamp: DateTime.UtcNow.Ticks);
+        WriteIndex(writer, fileOffsets, tiers, indexFlags);
 
-        fs.Flush();
+        // Move position back to the end of data so Dispose truncates to the right size.
+        writer.Seek(dataEnd, SeekOrigin.Begin);
+        writer.Flush();
         var totalBytes = dataEnd;
 
         Console.WriteLine();
@@ -713,36 +733,40 @@ internal static class Program
     }
 
     private static void WriteHeader(
-        BinaryWriter bw, int mapId, int chunksX, int chunksY, ulong tileDataHash, long bakeTimestamp
+        BakeFileWriter writer, int mapId, int chunksX, int chunksY, ulong tileDataHash, long bakeTimestamp
     )
     {
-        bw.Write(Magic);                          // 4
-        bw.Write(FormatVersion);                  // 4
-        bw.Write((uint)mapId);                    // 4
-        bw.Write((uint)chunksX);                  // 4
-        bw.Write((uint)chunksY);                  // 4
-        bw.Write(tileDataHash);                   // 8
-        bw.Write((ulong)bakeTimestamp);           // 8
-        bw.Write((ulong)HeaderSize);              // 8 (chunkIndexOffset)
+        writer.Write(Magic);                          // 4
+        writer.Write(FormatVersion);                  // 4
+        writer.Write((uint)mapId);                    // 4
+        writer.Write((uint)chunksX);                  // 4
+        writer.Write((uint)chunksY);                  // 4
+        writer.Write(tileDataHash);                   // 8
+        writer.Write((ulong)bakeTimestamp);           // 8
+        writer.Write((ulong)HeaderSize);              // 8 (chunkIndexOffset)
         // total = 44 bytes; pad to 48 for alignment
-        bw.Write(0u);                             // 4 reserved -> 48
+        writer.Write(0u);                             // 4 reserved -> 48
     }
 
-    private static void WriteIndex(BinaryWriter bw, uint[] fileOffsets, byte[] tiers, byte[] indexFlags)
+    /// <summary>
+    /// Bulk-builds the chunk index in a single contiguous byte buffer (6 bytes ×
+    /// N entries) and writes it in one span call. For Trammel that's ~115K entries —
+    /// avoiding per-entry calls saves ~345K individual writes.
+    /// </summary>
+    private static void WriteIndex(BakeFileWriter writer, uint[] fileOffsets, byte[] tiers, byte[] indexFlags)
     {
-        for (var i = 0; i < fileOffsets.Length; i++)
-        {
-            bw.Write(fileOffsets[i]);             // 4
-            bw.Write(tiers[i]);                   // 1
-            bw.Write(indexFlags[i]);              // 1 flags
-        }
-    }
+        var entryCount = fileOffsets.Length;
+        var buf = new byte[entryCount * IndexEntrySize];
+        var span = buf.AsSpan();
 
-    private static void WriteSbyteArray(BinaryWriter bw, sbyte[] data)
-    {
-        for (var i = 0; i < data.Length; i++)
+        for (var i = 0; i < entryCount; i++)
         {
-            bw.Write(data[i]);
+            var offset = i * IndexEntrySize;
+            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(offset, 4), fileOffsets[i]);
+            span[offset + 4] = tiers[i];
+            span[offset + 5] = indexFlags[i];
         }
+
+        writer.Write(span);
     }
 }
