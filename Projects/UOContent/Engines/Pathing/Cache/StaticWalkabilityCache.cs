@@ -53,6 +53,12 @@ public sealed class StaticWalkabilityCache
         buildsTotal: _buildsTotal
     );
 
+    /// <summary>
+    /// Drop all cached chunks AND zero every telemetry counter. Used by the
+    /// [PathCacheClear admin command and by tests/benchmarks that need a known
+    /// cold-start state. Counter reset is intentional — counters are
+    /// since-last-clear, not since-startup.
+    /// </summary>
     public void Clear()
     {
         _chunks.Clear();
@@ -69,6 +75,10 @@ public sealed class StaticWalkabilityCache
         logger.Information("StaticWalkabilityCache cleared");
     }
 
-    /// <summary>Test-only counter bump for shadow-mode divergence; invoked by CachedMovementCheck.</summary>
+    /// <summary>
+    /// Increment the shadow-mode divergence counter. Called by CachedMovementCheck
+    /// (Task 10+) when the cache's answer disagrees with MovementImpl during the
+    /// canary observation window. Surfaced via GetStats().DivergencesShadowMode.
+    /// </summary>
     internal void RecordDivergence() => _divergencesShadowMode++;
 }
