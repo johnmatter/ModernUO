@@ -110,12 +110,23 @@ public sealed class StaticWalkabilityCache
         var chunkY = y >> 4;
         var key = EncodeKey(map.MapID, chunkX, chunkY);
 
-        var built = false;
+        var hitKindResult = CacheHitKind.Hit;
         if (!_chunks.TryGetValue(key, out var chunk))
         {
             chunk = BuildChunk(map, chunkX, chunkY);
             _chunks[key] = chunk;
-            built = true;
+            hitKindResult = CacheHitKind.Miss_NotBuilt;
+        }
+        else
+        {
+            var sector = map.GetRealSector(chunkX, chunkY);
+            if (chunk.BuiltMultisVersion != sector.MultisVersion)
+            {
+                chunk = BuildChunk(map, chunkX, chunkY);
+                _chunks[key] = chunk;
+                hitKindResult = CacheHitKind.Miss_DirtyRebuild;
+                _missesDirtyRebuild++;
+            }
         }
 
         chunk.LastTouchedTicks = Core.TickCount;
@@ -139,16 +150,17 @@ public sealed class StaticWalkabilityCache
         destZW  = chunk.DestZW[cellIndex];
         destZNW = chunk.DestZNW[cellIndex];
 
-        if (built)
+        switch (hitKindResult)
         {
-            hitKind = CacheHitKind.Miss_NotBuilt;
-            _missesNotBuilt++;
+            case CacheHitKind.Miss_NotBuilt:
+                _missesNotBuilt++;
+                break;
+            case CacheHitKind.Hit:
+                _hits++;
+                break;
+            // Miss_DirtyRebuild already counted at the rebuild site above.
         }
-        else
-        {
-            hitKind = CacheHitKind.Hit;
-            _hits++;
-        }
+        hitKind = hitKindResult;
 
         return true;
     }

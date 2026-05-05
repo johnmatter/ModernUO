@@ -90,4 +90,39 @@ public class StaticWalkabilityCacheLifecycleTests
         Assert.Equal(CacheHitKind.Fallthrough_OffMap, hitKind);
         Assert.Equal((byte)0, mask);
     }
+
+    [Fact]
+    public void MultisVersion_Bump_TriggersDirtyRebuild()
+    {
+        var cache = StaticWalkabilityCache.Instance;
+        cache.Clear();
+
+        var map = Map.Maps[1];
+        var sector = map.GetRealSector(1500 >> 4, 1600 >> 4);
+
+        // First query: builds chunk, snapshots current MultisVersion.
+        cache.TryGetMask(map, 1500, 1600, 10,
+            out _, out _, out _, out _, out _, out _, out _, out _, out _,
+            out var firstHitKind);
+        Assert.Equal(CacheHitKind.Miss_NotBuilt, firstHitKind);
+
+        // Bump _multisVersion via reflection (consistent with Plan 2A's TileData reflection hack).
+        var versionField = typeof(Map.Sector).GetField(
+            "_multisVersion",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance
+        );
+        Assert.NotNull(versionField);
+        var current = (int)versionField.GetValue(sector);
+        versionField.SetValue(sector, current + 1);
+
+        // Second query: detects version mismatch, rebuilds.
+        cache.TryGetMask(map, 1500, 1600, 10,
+            out _, out _, out _, out _, out _, out _, out _, out _, out _,
+            out var secondHitKind);
+        Assert.Equal(CacheHitKind.Miss_DirtyRebuild, secondHitKind);
+
+        var stats = cache.GetStats();
+        Assert.Equal(1L, stats.MissesDirtyRebuild);
+        Assert.Equal(2L, stats.BuildsTotal);
+    }
 }
