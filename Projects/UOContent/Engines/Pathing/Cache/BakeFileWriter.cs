@@ -13,11 +13,11 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>. *
  *************************************************************************/
 
-// Tool-local clone of Server/Serialization/MemoryMapFileWriter.cs, stripped of
-// IGenericWriter and the bake-tool-irrelevant overloads (string, decimal, Serial,
-// Type, DateTime, TimeSpan, IPAddress, generic Write<T>, EncodedInt, type tracking).
-// Pulled in to give the offline bake tool span-based bulk writes for the
-// ~2,592 sbyte/byte-array entries per Tier-3 chunk.
+// Stripped clone of Server/Serialization/MemoryMapFileWriter — drops IGenericWriter
+// and the overloads the bake doesn't need (string, decimal, Serial, Type, DateTime,
+// TimeSpan, IPAddress, generic Write<T>, EncodedInt, type tracking). Used by
+// WalkabilityCacheBaker for span-based bulk writes of the ~2,592 sbyte/byte-array
+// entries per Tier 3 chunk.
 
 using System;
 using System.Buffers.Binary;
@@ -25,9 +25,9 @@ using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.CompilerServices;
 
-namespace BakeStaticWalkabilityCache;
+namespace Server.Engines.Pathing.Cache;
 
-public unsafe class BakeFileWriter : IDisposable
+internal unsafe class BakeFileWriter : IDisposable
 {
     private readonly FileStream _fileStream;
     private MemoryMappedFile _mmf;

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Server.Logging;
+using ZstdNet;
 
 namespace Server.Engines.Pathing.Cache;
 
@@ -8,8 +9,8 @@ namespace Server.Engines.Pathing.Cache;
 /// Plan 2E.1.B — runtime loader for the offline-baked <c>&lt;mapId&gt;.swb</c> static
 /// walkability cache files produced by <c>tools/BakeStaticWalkabilityCache</c>.
 ///
-/// File format (v2, little-endian):
-///   Header (48 bytes): magic="SWB\0", version=2, mapId, width (chunkX count),
+/// File format (v3, little-endian):
+///   Header (48 bytes): magic="SWB\0", version=3, mapId, width (chunkX count),
 ///       height (chunkY count), tileDataHash, bakeTimestamp, chunkIndexOffset, reserved.
 ///   Chunk Index (6 bytes/entry, chunkX-major / chunkY-minor):
 ///       fileOffset (u32, 0 = "not in file" → caller falls back to runtime baker for
@@ -19,27 +20,44 @@ namespace Server.Engines.Pathing.Cache;
 ///   Chunk Data (variable):
 ///       Tier 0 → no record.
 ///       Tier 1 → 10 bytes: uniformZ, uniformMask, uniformDestZ_N..NW (8 × sbyte).
-///       Tier 2 → 256 bytes: landZ[256] (sbyte). At load time we re-run the static baker per
-///         cell using the stored landZ as a hint. Cost: ~50 µs/chunk on first read.
+///       Tier 2 → 2,561 bytes (v3): same layout as Tier 3 without the multi-Z bitmap.
+///         BakedSourceZ[256], Mask[256], DestZN..NW (8 × 256), HasAnyMultiZ (1, always 0).
+///         Loader blits straight in — no per-cell ComputeMaskAt at load time.
 ///       Tier 3 → 2,561 bytes (no multi-Z) or 2,593 bytes (with multi-Z) laid out as
 ///           BakedSourceZ[256], Mask[256], DestZN..NW (8 × 256), HasAnyMultiZ (1),
 ///           [if HasAnyMultiZ: MultiZCells[32]].
 ///
 /// Index lookup: <c>fileOffsets[chunkX * height + chunkY]</c>.
 ///
-/// v2 strict: v1 files (which lack tileDataHash and the conditional MultiZ section)
-/// are rejected with a clear error. Re-bake required.
+/// v3 strict: v1/v2 files are rejected with a clear error. Re-bake required.
+/// (v2 differed only in Tier 2's storage: 256 B landZ-only with per-cell re-bake at
+/// load. v3 trades ~2.3 KB/Tier 2-chunk of disk for elimination of that re-bake.)
 /// </summary>
-internal sealed class PrecomputedCacheFile : IDisposable
+public sealed class PrecomputedCacheFile : IDisposable
 {
     private static readonly ILogger logger = LogFactory.GetLogger(typeof(PrecomputedCacheFile));
 
     public const uint ExpectedMagic = 0x53574200u; // "SWB\0"
-    public const uint SupportedVersion = 2u;
+    // v6 (2026-05-05): same byte layout as v5 but interval-based strata semantics.
+    // Each entry's first byte is the inclusive upper bound (zEnd) of a contiguous-
+    // same-answer source-Z run — implicit zStart is the previous entry's zEnd + 1
+    // (or <see cref="StrataSweepMin"/> for the first entry). One entry per logical
+    // answer (was ~25 entries/cell under v5's tolerance + gap-coverage encoding).
+    // v5 files use the same 10-byte entry but with sourceZ semantics — incompatible.
+    // v4 history: per-chunk zstd compression on Tier 2/3 records.
+    public const uint SupportedVersion = 6u;
+
+    /// <summary>
+    /// v6: lower bound of the source-Z range covered by strata entries. Queries with
+    /// <c>sourceZ &lt; StrataSweepMin</c> fall through to the slow path even on a
+    /// strata-bearing cell. Must match the bake tool's StrataSweepMin constant.
+    /// </summary>
+    public const sbyte StrataSweepMin = -32;
     public const int HeaderSize = 48;
     public const int IndexEntrySize = 6;
     public const int Tier1PayloadSize = 10;
-    public const int Tier2PayloadSize = 256;
+    // v4 raw payload sizes (post-decompress). Reader allocates scratch buffers from these.
+    public const int Tier2PayloadSize = 2561;
     public const int Tier3PayloadSizeNoMultiZ = 2561;
     public const int Tier3PayloadSizeWithMultiZ = 2593;
     private const int CellsPerChunk = 256;
@@ -53,11 +71,21 @@ internal sealed class PrecomputedCacheFile : IDisposable
 
     public const byte FlagHasAnyMultiZ = 0x01;
 
+    public const byte Compression_None = 0;
+    public const byte Compression_Zstd = 1;
+
     private readonly FileStream _fs;
     private readonly object _readLock = new();
     private readonly uint[] _fileOffsets;
     private readonly byte[] _tiers;
     private readonly byte[] _indexFlags;
+    private readonly byte _compression;
+
+    // Lazy-allocated on the first compressed read. Per-file (single-threaded server),
+    // so a single Decompressor and a pair of scratch buffers suffice. Disposed in Dispose().
+    private Decompressor _decompressor;
+    private byte[] _compressedReadBuf;   // sized to fit the largest compressed chunk record
+    private byte[] _decompressedBuf;     // sized to Tier3PayloadSizeWithMultiZ
 
     public int MapId { get; }
     public int ChunksX { get; }
@@ -70,7 +98,8 @@ internal sealed class PrecomputedCacheFile : IDisposable
         FileStream fs, string path,
         int mapId, int chunksX, int chunksY,
         ulong tileDataHash, long bakeTimestampUtcTicks,
-        uint[] fileOffsets, byte[] tiers, byte[] indexFlags
+        uint[] fileOffsets, byte[] tiers, byte[] indexFlags,
+        byte compression
     )
     {
         _fs = fs;
@@ -83,6 +112,21 @@ internal sealed class PrecomputedCacheFile : IDisposable
         _fileOffsets = fileOffsets;
         _tiers = tiers;
         _indexFlags = indexFlags;
+        _compression = compression;
+
+        // _decompressedBuf is used by both compression modes (Compression_None reads
+        // raw payload bytes directly into it; Compression_Zstd uses it as the unwrap
+        // destination). Must match the bake tool's RawPayloadBufSize so we can decode
+        // any record the bake produced — 64 KB. The bake tool throws if any cell exceeds
+        // 255 strata entries, capping the per-cell contribution.
+        const int MaxRawPayloadSize = 65536;
+        _decompressedBuf = new byte[MaxRawPayloadSize];
+
+        if (_compression == Compression_Zstd)
+        {
+            _decompressor = new Decompressor();
+            _compressedReadBuf = new byte[Compressor.GetCompressBound(MaxRawPayloadSize)];
+        }
     }
 
     /// <summary>
@@ -135,13 +179,25 @@ internal sealed class PrecomputedCacheFile : IDisposable
             var tileDataHash = br.ReadUInt64();
             var bakeTimestamp = unchecked((long)br.ReadUInt64());
             var chunkIndexOffset = br.ReadUInt64();
-            _ = br.ReadUInt32(); // reserved tail of header
+            // v4: byte 0x2C = compression mode, bytes 0x2D-0x2F reserved.
+            var compression = br.ReadByte();
+            _ = br.ReadByte();
+            _ = br.ReadByte();
+            _ = br.ReadByte();
+
+            if (compression != Compression_None && compression != Compression_Zstd)
+            {
+                throw new InvalidDataException(
+                    $"Precomputed cache file '{path}' has unsupported compression mode {compression} " +
+                    $"(expected 0=none or 1=zstd)."
+                );
+            }
 
             if (chunkIndexOffset != HeaderSize)
             {
                 throw new InvalidDataException(
                     $"Precomputed cache file '{path}' has chunkIndexOffset={chunkIndexOffset} " +
-                    $"(expected {HeaderSize} for v2 layout)."
+                    $"(expected {HeaderSize})."
                 );
             }
 
@@ -172,15 +228,17 @@ internal sealed class PrecomputedCacheFile : IDisposable
             }
 
             logger.Information(
-                "Loaded precomputed cache: map={MapId} chunks={W}x{H} totalChunks={Total} tileDataHash=0x{Hash:X16} bakeTimestamp={Ts:O} path={Path}",
-                mapId, width, height, totalChunks, tileDataHash, new DateTime(bakeTimestamp, DateTimeKind.Utc), path
+                "Loaded precomputed cache: map={MapId} chunks={W}x{H} totalChunks={Total} tileDataHash=0x{Hash:X16} bakeTimestamp={Ts:O} compression={Compression} path={Path}",
+                mapId, width, height, totalChunks, tileDataHash, new DateTime(bakeTimestamp, DateTimeKind.Utc),
+                compression == Compression_Zstd ? "zstd" : "none", path
             );
 
             return new PrecomputedCacheFile(
                 fs, path,
                 mapId, width, height,
                 tileDataHash, bakeTimestamp,
-                fileOffsets, tiers, indexFlags
+                fileOffsets, tiers, indexFlags,
+                compression
             );
         }
         catch
@@ -195,6 +253,30 @@ internal sealed class PrecomputedCacheFile : IDisposable
     /// the bake tool. Used by the cache loader to detect a tile-data mismatch between
     /// the baked file and the running game (different client patch level, etc.).
     /// </summary>
+    /// <summary>
+    /// Returns the tile-data hash stamped into the .swb header at <paramref name="path"/>,
+    /// or null if the file is missing, malformed, or has an unsupported version. Used by
+    /// callers (admin command, bench fixture) to decide whether the file is fresh enough
+    /// to keep or whether a re-bake is needed.
+    /// </summary>
+    public static ulong? TryReadTileDataHash(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var file = Open(path);
+            return file.TileDataHash;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static ulong ComputeLiveTileDataHash()
     {
         const ulong Fnv64Offset = 0xCBF29CE484222325ul;
@@ -269,7 +351,7 @@ internal sealed class PrecomputedCacheFile : IDisposable
     /// behavior at chunk edges. The chunkX/chunkY parameters identify which chunk
     /// in the live map this record describes.
     /// </summary>
-    public bool TryReadChunk(int chunkX, int chunkY, WalkabilityChunk into, Map map)
+    internal bool TryReadChunk(int chunkX, int chunkY, WalkabilityChunk into, Map map)
     {
         if (!TryGetIndex(chunkX, chunkY, out var slot))
         {
@@ -292,7 +374,7 @@ internal sealed class PrecomputedCacheFile : IDisposable
                 }
             case Tier2_SlopeOnlyLand:
                 {
-                    return ReadTier2(into, offset, map, chunkX, chunkY);
+                    return ReadTier2(into, offset, chunkX, chunkY);
                 }
             case Tier3_FullPerCell:
                 {
@@ -356,66 +438,16 @@ internal sealed class PrecomputedCacheFile : IDisposable
         return true;
     }
 
-    private bool ReadTier2(WalkabilityChunk into, uint offset, Map map, int chunkX, int chunkY)
+    private bool ReadTier2(WalkabilityChunk into, uint offset, int chunkX, int chunkY)
     {
-        if (map == null)
+        // Tier 2 = same per-cell record as Tier 3 minus the multi-Z bitmap. The
+        // HasAnyMultiZ byte is always 0 by definition (Tier 2 ⇒ no multi-Z) but we
+        // keep it in the payload for layout symmetry with Tier 3.
+        if (!TryReadFullPerCellPayload(offset, Tier2PayloadSize, chunkX, chunkY, "Tier 2", out var payload))
         {
-            logger.Warning(
-                "Tier 2 chunk ({Cx},{Cy}) requires a live Map for re-bake but none was supplied (path='{Path}').",
-                chunkX, chunkY, Path
-            );
             return false;
         }
-        if (offset == 0 || offset + Tier2PayloadSize > _fs.Length)
-        {
-            logger.Warning("Tier 2 chunk record at offset {Offset} overruns/missing in '{Path}'", offset, Path);
-            return false;
-        }
-
-        var landZ = new sbyte[CellsPerChunk];
-        lock (_readLock)
-        {
-            _fs.Position = offset;
-            using var br = new BinaryReader(_fs, System.Text.Encoding.UTF8, leaveOpen: true);
-            for (var i = 0; i < CellsPerChunk; i++)
-            {
-                landZ[i] = br.ReadSByte();
-            }
-        }
-
-        // Re-bake each cell. We trust the bake-tool's classification that this chunk
-        // has no walkable statics and no multi-Z, so the per-cell baker call here
-        // produces exactly the answer the runtime baker would have produced — but
-        // we save the disk space by not storing the 8 destZ arrays + mask explicitly.
-        var baseX = chunkX << 4;
-        var baseY = chunkY << 4;
-
-        for (var dy = 0; dy < ChunkSize; dy++)
-        {
-            for (var dx = 0; dx < ChunkSize; dx++)
-            {
-                var x = baseX + dx;
-                var y = baseY + dy;
-                var cell = (dy << 4) | dx;
-
-                var standingZ = (sbyte)StaticWalkabilityBaker.ComputeStandingZ(map, x, y, landZ[cell]);
-                var result = StaticWalkabilityBaker.ComputeMaskAt(map, x, y, standingZ);
-
-                into.Mask[cell] = result.Mask;
-                into.BakedSourceZ[cell] = standingZ;
-                into.DestZN[cell]  = result.DestZ_N;
-                into.DestZNE[cell] = result.DestZ_NE;
-                into.DestZE[cell]  = result.DestZ_E;
-                into.DestZSE[cell] = result.DestZ_SE;
-                into.DestZS[cell]  = result.DestZ_S;
-                into.DestZSW[cell] = result.DestZ_SW;
-                into.DestZW[cell]  = result.DestZ_W;
-                into.DestZNW[cell] = result.DestZ_NW;
-            }
-        }
-
-        Array.Clear(into.MultiZCells, 0, into.MultiZCells.Length);
-        into.HasAnyMultiZ = false;
+        UnpackFullPerCellPayload(into, payload, hasMultiZBitmap: false);
         return true;
     }
 
@@ -430,46 +462,195 @@ internal sealed class PrecomputedCacheFile : IDisposable
         var hasMultiZBitmap = (flags & FlagHasAnyMultiZ) != 0;
         var payloadSize = hasMultiZBitmap ? Tier3PayloadSizeWithMultiZ : Tier3PayloadSizeNoMultiZ;
 
-        if (offset + payloadSize > _fs.Length)
+        if (!TryReadFullPerCellPayload(offset, payloadSize, chunkX, chunkY, "Tier 3", out var payload))
+        {
+            return false;
+        }
+        UnpackFullPerCellPayload(into, payload, hasMultiZBitmap);
+        return true;
+    }
+
+    /// <summary>
+    /// Reads a full-per-cell payload (Tier 2 or Tier 3) at the given offset and returns a
+    /// span over the raw bytes. Handles both compression modes:
+    /// <list type="bullet">
+    ///   <item><description><c>Compression_None</c>: payload bytes are stored raw at <paramref name="offset"/>.</description></item>
+    ///   <item><description><c>Compression_Zstd</c>: a u16 compressedSize prefix precedes the zstd-compressed payload at <paramref name="offset"/>.</description></item>
+    /// </list>
+    /// On success, <paramref name="payload"/> points into a per-file scratch buffer that is reused on the next call —
+    /// callers must finish using it before the next ReadTier* call on this file.
+    /// </summary>
+    private bool TryReadFullPerCellPayload(
+        uint offset, int payloadSize, int chunkX, int chunkY, string tierName,
+        out ReadOnlySpan<byte> payload
+    )
+    {
+        payload = default;
+        if (offset == 0)
+        {
+            return false;
+        }
+
+        if (_compression == Compression_None)
+        {
+            if (offset + payloadSize > _fs.Length)
+            {
+                logger.Warning(
+                    "{TierName} chunk record at offset {Offset} for ({Cx},{Cy}) overruns/missing in '{Path}'",
+                    tierName, offset, chunkX, chunkY, Path
+                );
+                return false;
+            }
+
+            lock (_readLock)
+            {
+                _fs.Position = offset;
+                _fs.ReadExactly(_decompressedBuf, 0, payloadSize);
+            }
+            payload = _decompressedBuf.AsSpan(0, payloadSize);
+            return true;
+        }
+
+        // Compression_Zstd: u16 compressedSize + zstd-compressed payload.
+        if (offset + sizeof(ushort) > _fs.Length)
         {
             logger.Warning(
-                "Tier 3 chunk record at offset {Offset} for ({Cx},{Cy}) overruns file length {Len} in '{Path}'",
-                offset, chunkX, chunkY, _fs.Length, Path
+                "{TierName} chunk size prefix at offset {Offset} for ({Cx},{Cy}) overruns file in '{Path}'",
+                tierName, offset, chunkX, chunkY, Path
             );
             return false;
         }
 
-        // Single-threaded server, but Open keeps a long-lived FileStream and tests run
-        // concurrently in the same process. A short lock around the seek+read is cheap
-        // (μs) and keeps semantics safe under any future caller pattern.
+        int compressedSize;
+        int decompressedSize;
         lock (_readLock)
         {
             _fs.Position = offset;
-            using var br = new BinaryReader(_fs, System.Text.Encoding.UTF8, leaveOpen: true);
+            Span<byte> sizeBuf = stackalloc byte[sizeof(ushort)];
+            _fs.ReadExactly(sizeBuf);
+            compressedSize = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(sizeBuf);
 
-            ReadSbyteArray(br, into.BakedSourceZ, CellsPerChunk);
-            ReadByteArray(br, into.Mask, CellsPerChunk);
-            ReadSbyteArray(br, into.DestZN, CellsPerChunk);
-            ReadSbyteArray(br, into.DestZNE, CellsPerChunk);
-            ReadSbyteArray(br, into.DestZE, CellsPerChunk);
-            ReadSbyteArray(br, into.DestZSE, CellsPerChunk);
-            ReadSbyteArray(br, into.DestZS, CellsPerChunk);
-            ReadSbyteArray(br, into.DestZSW, CellsPerChunk);
-            ReadSbyteArray(br, into.DestZW, CellsPerChunk);
-            ReadSbyteArray(br, into.DestZNW, CellsPerChunk);
-            into.HasAnyMultiZ = br.ReadByte() != 0;
-            if (hasMultiZBitmap)
+            if (offset + sizeof(ushort) + compressedSize > _fs.Length)
             {
-                ReadByteArray(br, into.MultiZCells, MultiZBytes);
+                logger.Warning(
+                    "{TierName} compressed chunk record at offset {Offset} (size={Size}) for ({Cx},{Cy}) overruns file in '{Path}'",
+                    tierName, offset, compressedSize, chunkX, chunkY, Path
+                );
+                return false;
+            }
+            if (compressedSize > _compressedReadBuf.Length)
+            {
+                logger.Warning(
+                    "{TierName} compressed chunk record at offset {Offset} (size={Size}) for ({Cx},{Cy}) exceeds scratch buffer ({Buf}) in '{Path}'",
+                    tierName, offset, compressedSize, chunkX, chunkY, _compressedReadBuf.Length, Path
+                );
+                return false;
+            }
+
+            _fs.ReadExactly(_compressedReadBuf, 0, compressedSize);
+            decompressedSize = _decompressor.Unwrap(
+                _compressedReadBuf.AsSpan(0, compressedSize),
+                _decompressedBuf.AsSpan(),
+                bufferSizePrecheck: false
+            );
+        }
+
+        // v5 Tier 3 multi-Z payloads append a variable-size strata section, so the actual
+        // decompressed size is >= the v4 base (payloadSize). Anything strictly smaller is
+        // a corrupt record.
+        if (decompressedSize < payloadSize)
+        {
+            logger.Warning(
+                "{TierName} decompressed payload undersized at offset {Offset} for ({Cx},{Cy}): got {Got} expected ≥ {Exp} in '{Path}'",
+                tierName, offset, chunkX, chunkY, decompressedSize, payloadSize, Path
+            );
+            return false;
+        }
+
+        payload = _decompressedBuf.AsSpan(0, decompressedSize);
+        return true;
+    }
+
+    /// <summary>
+    /// Decode the full-per-cell payload (raw bytes, post-decompression) into <paramref name="into"/>.
+    /// Layout (v5):
+    /// <list type="bullet">
+    ///   <item>BakedSourceZ[256] + Mask[256] + DestZN..NW (8×256) + HasAnyMultiZ(1) — always present.</item>
+    ///   <item>MultiZCells[32] — only if hasMultiZBitmap (Tier 3 with multi-Z).</item>
+    ///   <item>v5 Z-strata section — appended after MultiZCells when hasMultiZBitmap. For each
+    ///         multi-Z cell in ascending cellIndex order: <c>u8 entryCount</c> + N×10-byte entries
+    ///         <c>(sourceZ: sbyte, mask: byte, destZs × 8: sbyte)</c>.</item>
+    /// </list>
+    /// </summary>
+    private static void UnpackFullPerCellPayload(WalkabilityChunk into, ReadOnlySpan<byte> payload, bool hasMultiZBitmap)
+    {
+        var pos = 0;
+
+        payload.Slice(pos, CellsPerChunk).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(into.BakedSourceZ.AsSpan())); pos += CellsPerChunk;
+        payload.Slice(pos, CellsPerChunk).CopyTo(into.Mask.AsSpan(0, CellsPerChunk));                                                pos += CellsPerChunk;
+        payload.Slice(pos, CellsPerChunk).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(into.DestZN.AsSpan()));        pos += CellsPerChunk;
+        payload.Slice(pos, CellsPerChunk).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(into.DestZNE.AsSpan()));       pos += CellsPerChunk;
+        payload.Slice(pos, CellsPerChunk).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(into.DestZE.AsSpan()));        pos += CellsPerChunk;
+        payload.Slice(pos, CellsPerChunk).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(into.DestZSE.AsSpan()));       pos += CellsPerChunk;
+        payload.Slice(pos, CellsPerChunk).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(into.DestZS.AsSpan()));        pos += CellsPerChunk;
+        payload.Slice(pos, CellsPerChunk).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(into.DestZSW.AsSpan()));       pos += CellsPerChunk;
+        payload.Slice(pos, CellsPerChunk).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(into.DestZW.AsSpan()));        pos += CellsPerChunk;
+        payload.Slice(pos, CellsPerChunk).CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(into.DestZNW.AsSpan()));       pos += CellsPerChunk;
+
+        into.HasAnyMultiZ = payload[pos] != 0; pos += 1;
+
+        if (hasMultiZBitmap)
+        {
+            payload.Slice(pos, MultiZBytes).CopyTo(into.MultiZCells.AsSpan(0, MultiZBytes));
+            pos += MultiZBytes;
+
+            // v5: parse strata section if present. Synthetic v4-shape test files end here
+            // (no strata bytes appended); leave Strata null in that case so the reader
+            // gracefully degrades to source-Z guard fallthrough.
+            if (pos < payload.Length)
+            {
+                var strataStart = pos;
+                var offsets = into.StrataOffsetByCell ?? new int[CellsPerChunk];
+                into.StrataOffsetByCell = offsets;
+                for (var i = 0; i < CellsPerChunk; i++)
+                {
+                    offsets[i] = -1;
+                }
+
+                for (var cellIndex = 0; cellIndex < CellsPerChunk; cellIndex++)
+                {
+                    if ((into.MultiZCells[cellIndex >> 3] & (byte)(1 << (cellIndex & 7))) == 0)
+                    {
+                        continue;
+                    }
+                    offsets[cellIndex] = pos - strataStart;
+                    var entryCount = payload[pos];
+                    pos += 1 + entryCount * Tier4StrataEntrySize;
+                }
+
+                var strataLen = pos - strataStart;
+                if (into.Strata == null || into.Strata.Length < strataLen)
+                {
+                    into.Strata = new byte[strataLen];
+                }
+                payload.Slice(strataStart, strataLen).CopyTo(into.Strata.AsSpan(0, strataLen));
             }
             else
             {
-                Array.Clear(into.MultiZCells, 0, MultiZBytes);
+                into.Strata = null;
+                into.StrataOffsetByCell = null;
             }
         }
-
-        return true;
+        else
+        {
+            Array.Clear(into.MultiZCells, 0, MultiZBytes);
+            into.Strata = null;
+            into.StrataOffsetByCell = null;
+        }
     }
+
+    /// <summary>v5 strata entry size: sourceZ(1) + mask(1) + destZ × 8 = 10 bytes.</summary>
+    public const int Tier4StrataEntrySize = 10;
 
     private bool TryGetIndex(int chunkX, int chunkY, out int slot)
     {
@@ -508,6 +689,7 @@ internal sealed class PrecomputedCacheFile : IDisposable
 
     public void Dispose()
     {
+        _decompressor?.Dispose();
         _fs.Dispose();
     }
 }

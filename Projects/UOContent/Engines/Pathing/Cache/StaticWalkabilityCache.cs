@@ -41,6 +41,28 @@ public sealed class StaticWalkabilityCache
     private long _buildsTotal;
     private long _loadedFromFile;
 
+    // Tier 4 PoC (in-memory). Maps (mapId, x, y, sourceZ) → 9-byte packed answer
+    // (1 byte mask + 8 sbyte destZs). Populated by BuildTier4ForRegion. Consulted
+    // by TryGetMask just before returning a fallthrough — converts what would have
+    // been a slow-path dispatch into a cache hit. No file-format coupling yet; if
+    // viable, this graduates to a baked Tier 4 record.
+    private readonly Dictionary<long, byte[]> _tier4Memo = new();
+    private long _tier4Hits;
+
+    // PoC diagnostic: capture (x, y, sourceZ) of any fallthrough that the memo couldn't
+    // answer. Drained by tests to see what we're missing. Disabled by default.
+    private List<(int x, int y, sbyte sourceZ, byte hitKind)> _tier4MissLog;
+    public void EnableTier4MissLogging()
+    {
+        _tier4MissLog = new();
+    }
+    public IReadOnlyList<(int x, int y, sbyte sourceZ, byte hitKind)> DrainTier4MissLog()
+    {
+        var log = _tier4MissLog ?? new();
+        _tier4MissLog = new();
+        return log;
+    }
+
     private StaticWalkabilityCache() { }
 
     /// <summary>Hard cap on resident chunk count. Default 8192. Override for tests / ops.</summary>
@@ -65,7 +87,8 @@ public sealed class StaticWalkabilityCache
         evictionsByLruCap: _evictionsByLruCap,
         divergencesShadowMode: _divergencesShadowMode,
         buildsTotal: _buildsTotal,
-        loadedFromFile: _loadedFromFile
+        loadedFromFile: _loadedFromFile,
+        tier4Hits: _tier4Hits
     );
 
     /// <summary>
@@ -169,6 +192,7 @@ public sealed class StaticWalkabilityCache
         _divergencesShadowMode = 0;
         _buildsTotal = 0;
         _loadedFromFile = 0;
+        _tier4Hits = 0;
     }
 
     /// <summary>
@@ -325,6 +349,22 @@ public sealed class StaticWalkabilityCache
 
         if (chunk.IsCellMultiZ(cellIndex))
         {
+            // Tier 4: consult the chunk's per-cell strata first (v5 file-loaded), then
+            // fall back to the in-memory memo (PoC / boot-time-warmup path).
+            if (TryStrataHit(chunk, cellIndex, sourceZ,
+                    out mask,
+                    out destZN, out destZNE, out destZE, out destZSE,
+                    out destZS, out destZSW, out destZW, out destZNW)
+                || TryTier4Hit(map.MapID, x, y, sourceZ,
+                    out mask,
+                    out destZN, out destZNE, out destZE, out destZSE,
+                    out destZS, out destZSW, out destZW, out destZNW))
+            {
+                hitKind = CacheHitKind.Hit;
+                _tier4Hits++;
+                return true;
+            }
+            _tier4MissLog?.Add((x, y, sourceZ, (byte)CacheHitKind.Fallthrough_MultiZ));
             hitKind = CacheHitKind.Fallthrough_MultiZ;
             _fallthroughMultiZ++;
             return false;
@@ -339,6 +379,24 @@ public sealed class StaticWalkabilityCache
         // step-height boundaries. StepHeight is the right (correctness-preserving) value.
         if (Math.Abs(sourceZ - chunk.BakedSourceZ[cellIndex]) > StepHeight)
         {
+            // Tier 4: strata lookup also covers source-Z mismatch on cells that aren't
+            // marked multi-Z but where the bake's chosen surface differs from the query Z.
+            // (Strata are only populated for multi-Z cells, so this normally returns false
+            // and we fall through to the in-memory memo — kept as a layer for the PoC and
+            // boot-warmup approach.)
+            if (TryStrataHit(chunk, cellIndex, sourceZ,
+                    out mask,
+                    out destZN, out destZNE, out destZE, out destZSE,
+                    out destZS, out destZSW, out destZW, out destZNW)
+                || TryTier4Hit(map.MapID, x, y, sourceZ,
+                    out mask,
+                    out destZN, out destZNE, out destZE, out destZSE,
+                    out destZS, out destZSW, out destZW, out destZNW))
+            {
+                hitKind = CacheHitKind.Hit;
+                _tier4Hits++;
+                return true;
+            }
             hitKind = CacheHitKind.Fallthrough_SourceZMismatch;
             _fallthroughSourceZMismatch++;
             return false;
@@ -375,6 +433,186 @@ public sealed class StaticWalkabilityCache
         hitKind = hitKindResult;
 
         return true;
+    }
+
+    // ── Tier 4 PoC ──────────────────────────────────────────────────────────────────────────
+    // Layout decision (PoC): a flat in-memory dictionary keyed by (mapId, x, y, sourceZ)
+    // packed into a long. For 716 entries in the brit-inn region the dictionary footprint
+    // is ~50 KB — small. Production would graduate this to a Tier 4 chunk record on disk.
+
+    private static long Tier4Key(int mapId, int x, int y, sbyte sourceZ)
+    {
+        // Layout: [mapId 8b][x 16b][y 16b][reserved 8b][sourceZ 8b]
+        return ((long)(mapId & 0xFF) << 56)
+             | ((long)(x & 0xFFFF) << 40)
+             | ((long)(y & 0xFFFF) << 24)
+             | (long)(byte)sourceZ;
+    }
+
+    /// <summary>
+    /// Tier 4 PoC: pre-resolve every cell in a square region around <paramref name="centerX"/>,
+    /// <paramref name="centerY"/> for the given <paramref name="sourceZ"/>. Cells that the cache
+    /// can answer directly are skipped; cells that fall through are slow-path-resolved (via
+    /// <see cref="Server.Movement.Movement.CheckMovement"/> per direction) and the answer is
+    /// stored in the in-memory Tier 4 memo. Subsequent <see cref="TryGetMask"/> calls for the
+    /// same (cell, sourceZ) return a cache hit instead of falling through.
+    /// </summary>
+    public int BuildTier4ForRegion(Mobile m, Map map, int centerX, int centerY, int range, sbyte sourceZ)
+    {
+        if (map == null || map == Map.Internal)
+        {
+            return 0;
+        }
+
+        var added = 0;
+        var x0 = Math.Max(0, centerX - range);
+        var x1 = Math.Min(map.Width - 1, centerX + range);
+        var y0 = Math.Max(0, centerY - range);
+        var y1 = Math.Min(map.Height - 1, centerY + range);
+
+        for (var x = x0; x <= x1; x++)
+        {
+            for (var y = y0; y <= y1; y++)
+            {
+                // Quick cache probe (does NOT increment counters meaningfully — these are
+                // population-only calls before the bench measurement starts).
+                var ok = TryGetMask(
+                    map, x, y, sourceZ,
+                    out _, out _, out _, out _, out _, out _, out _, out _, out _,
+                    out var hitKind
+                );
+
+                if (hitKind != CacheHitKind.Fallthrough_MultiZ &&
+                    hitKind != CacheHitKind.Fallthrough_SourceZMismatch)
+                {
+                    continue;
+                }
+
+                // Slow-path resolve all 8 directions. Pack directly into the entry
+                // buffer to avoid a per-cell stackalloc inside the loop (CA2014).
+                var entry = new byte[9];
+                byte mask = 0;
+                var loc = new Point3D(x, y, sourceZ);
+                for (var d = 0; d < 8; d++)
+                {
+                    if (Server.Movement.Movement.CheckMovement(m, map, loc, (Direction)d, out var newZ))
+                    {
+                        mask |= (byte)(1 << d);
+                        entry[1 + d] = (byte)(sbyte)newZ;
+                    }
+                }
+                entry[0] = mask;
+                _tier4Memo[Tier4Key(map.MapID, x, y, sourceZ)] = entry;
+                added++;
+            }
+        }
+        return added;
+    }
+
+    /// <summary>
+    /// Drop the Tier 4 memo. Counters are not touched.
+    /// </summary>
+    public void ClearTier4Memo()
+    {
+        _tier4Memo.Clear();
+    }
+
+    /// <summary>
+    /// v6 Tier 4 strata lookup: each entry's first byte is the inclusive upper bound
+    /// (zEnd) of a contiguous-same-answer interval. Implicit lower bound = previous
+    /// entry's zEnd + 1 (or <see cref="PrecomputedCacheFile.StrataSweepMin"/> for the
+    /// first entry). Linear-scan returns the first entry whose range contains the
+    /// query sourceZ. Misses when sourceZ is below the sweep min, above the last
+    /// entry's zEnd, or the chunk has no strata.
+    /// </summary>
+    private bool TryStrataHit(
+        WalkabilityChunk chunk, int cellIndex, sbyte sourceZ,
+        out byte mask,
+        out sbyte destZN, out sbyte destZNE, out sbyte destZE, out sbyte destZSE,
+        out sbyte destZS, out sbyte destZSW, out sbyte destZW, out sbyte destZNW
+    )
+    {
+        var strata = chunk.Strata;
+        var offsets = chunk.StrataOffsetByCell;
+        if (strata == null || offsets == null)
+        {
+            mask = 0;
+            destZN = destZNE = destZE = destZSE = destZS = destZSW = destZW = destZNW = 0;
+            return false;
+        }
+
+        var off = offsets[cellIndex];
+        if (off < 0 || sourceZ < PrecomputedCacheFile.StrataSweepMin)
+        {
+            mask = 0;
+            destZN = destZNE = destZE = destZSE = destZS = destZSW = destZW = destZNW = 0;
+            return false;
+        }
+
+        // Layout at off: u8 entryCount + N × (sbyte zEnd, byte mask, 8 sbyte destZs).
+        var entryCount = strata[off];
+        var entryStart = off + 1;
+        const int EntrySize = PrecomputedCacheFile.Tier4StrataEntrySize;
+
+        for (var i = 0; i < entryCount; i++)
+        {
+            var entryZEnd = (sbyte)strata[entryStart + i * EntrySize];
+            if (sourceZ <= entryZEnd)
+            {
+                // Found the interval that covers query.z. Return its answer.
+                var entryOff = entryStart + i * EntrySize;
+                mask    = strata[entryOff + 1];
+                destZN  = (sbyte)strata[entryOff + 2];
+                destZNE = (sbyte)strata[entryOff + 3];
+                destZE  = (sbyte)strata[entryOff + 4];
+                destZSE = (sbyte)strata[entryOff + 5];
+                destZS  = (sbyte)strata[entryOff + 6];
+                destZSW = (sbyte)strata[entryOff + 7];
+                destZW  = (sbyte)strata[entryOff + 8];
+                destZNW = (sbyte)strata[entryOff + 9];
+                return true;
+            }
+        }
+
+        // sourceZ is above the last entry's zEnd — outside the sweep range. Fall through.
+        mask = 0;
+        destZN = destZNE = destZE = destZSE = destZS = destZSW = destZW = destZNW = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Tier 4 PoC: lookup a pre-resolved (cell, sourceZ) answer in the memo. Returns
+    /// true and populates the out-params on hit.
+    /// </summary>
+    private bool TryTier4Hit(
+        int mapId, int x, int y, sbyte sourceZ,
+        out byte mask,
+        out sbyte destZN, out sbyte destZNE, out sbyte destZE, out sbyte destZSE,
+        out sbyte destZS, out sbyte destZSW, out sbyte destZW, out sbyte destZNW
+    )
+    {
+        if (_tier4Memo.Count == 0)
+        {
+            mask = 0;
+            destZN = destZNE = destZE = destZSE = destZS = destZSW = destZW = destZNW = 0;
+            return false;
+        }
+        if (_tier4Memo.TryGetValue(Tier4Key(mapId, x, y, sourceZ), out var entry))
+        {
+            mask    = entry[0];
+            destZN  = (sbyte)entry[1];
+            destZNE = (sbyte)entry[2];
+            destZE  = (sbyte)entry[3];
+            destZSE = (sbyte)entry[4];
+            destZS  = (sbyte)entry[5];
+            destZSW = (sbyte)entry[6];
+            destZW  = (sbyte)entry[7];
+            destZNW = (sbyte)entry[8];
+            return true;
+        }
+        mask = 0;
+        destZN = destZNE = destZE = destZSE = destZS = destZSW = destZW = destZNW = 0;
+        return false;
     }
 
     /// <summary>

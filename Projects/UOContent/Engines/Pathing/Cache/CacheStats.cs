@@ -16,7 +16,8 @@ public readonly struct CacheStats(
     long evictionsByLruCap,
     long divergencesShadowMode,
     long buildsTotal,
-    long loadedFromFile
+    long loadedFromFile,
+    long tier4Hits
 )
 {
     public readonly int ResidentChunks = residentChunks;
@@ -36,4 +37,11 @@ public readonly struct CacheStats(
     /// (Tier 3 read or Tier 0 synthesis) rather than the runtime baker. Plan 2E.1.B.
     /// </summary>
     public readonly long LoadedFromFile = loadedFromFile;
+
+    /// <summary>
+    /// Tier 4 PoC: number of fallthrough cases served by the in-memory (cell, sourceZ)
+    /// memo instead of dispatching to the slow path. Each Tier 4 hit replaces a slow-path
+    /// dispatch — same correctness, ~40× faster per cell.
+    /// </summary>
+    public readonly long Tier4Hits = tier4Hits;
 }

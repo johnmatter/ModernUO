@@ -111,6 +111,13 @@ public static class CachedMovementCheck
             return true;
         }
 
-        return !bc.CanSwim && !bc.CanFly && !bc.CanOpenDoors && !bc.CanMoveOverObstacles;
+        // CanOpenDoors and CanMoveOverObstacles ONLY affect item collisions in
+        // MovementImpl.IsOk: door items (BaseDoor — Movement.cs:248) and movable
+        // impassable items (Movement.cs:142). The static-tile loop (Movement.cs:224-238)
+        // ignores both flags — static doors always block. Since the static walkability
+        // cache is item-blind by design, those two capabilities can't cause cache
+        // divergence on the static model. Only CanSwim and CanFly affect static-tile
+        // interpretation (water tiles, hover-over tiles) and still need the slow path.
+        return !bc.CanSwim && !bc.CanFly;
     }
 }

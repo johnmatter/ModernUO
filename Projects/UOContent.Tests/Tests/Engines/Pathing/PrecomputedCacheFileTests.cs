@@ -13,18 +13,20 @@ namespace Server.Tests.Pathfinding;
 /// synthetic .swb produced by the helper at the bottom of the file. The optional
 /// full-Trammel sweep at the end skips when no .swb exists alongside the test bin.
 ///
-/// Updated for v2 format: tier 1/2 round-trip, conditional MultiZ on tier 3,
-/// tileDataHash gating, and v1 rejection.
+/// Updated for v4 format: per-chunk zstd compression supported (header byte 0x2C).
+/// Synthetic files written here always use compression=0 (raw) for simplicity — the
+/// reader handles both modes; live bake tool uses compression=1 (zstd).
 /// </summary>
 [Collection("Sequential Pathfinding Tests")]
 public class PrecomputedCacheFileTests : IDisposable
 {
     private const uint Magic = 0x53574200u; // "SWB\0"
-    private const uint FormatVersion = 2u;
+    private const uint FormatVersion = 6u;
+    private const byte Compression_None = 0;
     private const int HeaderSize = 48;
     private const int IndexEntrySize = 6;
     private const int Tier1PayloadSize = 10;
-    private const int Tier2PayloadSize = 256;
+    private const int Tier2PayloadSize = 2561;
     private const int Tier3PayloadSizeNoMultiZ = 2561;
     private const int Tier3PayloadSizeWithMultiZ = 2593;
     private const int CellsPerChunk = 256;
@@ -281,18 +283,15 @@ public class PrecomputedCacheFileTests : IDisposable
     }
 
     [Fact]
-    public void TryReadChunk_Tier2_RebakeViaMap_MatchesRuntimeBaker()
+    public void TryReadChunk_Tier2_FullPerCellRoundTrip_v3()
     {
-        // Pick a real Trammel chunk (likely slope-only land in some areas), bake the
-        // runtime answer, then synthesize a Tier 2 record with that chunk's per-cell
-        // landZ. Re-reading must reproduce the runtime baker's per-cell answers.
+        // v3: Tier 2 stores the full per-cell record (Tier 3 minus multi-Z) instead of
+        // landZ-only with re-bake. Round-trip a synthesized chunk and confirm a straight
+        // blit reproduces every field. (Pre-v3 the test was Tier2_RebakeViaMap_*; the
+        // re-bake path no longer exists — see PrecomputedCacheFile.ReadTier2.)
         var map = Map.Maps[1];
         Assert.NotNull(map);
 
-        // Use a chunk in the open Trammel countryside near Britain. For Tier 2 the
-        // chunk must have NO walkable static surfaces. We use a sample location and
-        // simply assert agreement (if the chunk happens to have walkable statics, the
-        // assertion still passes because we re-bake and compare against the live baker).
         const int sampleX = 1500;
         const int sampleY = 1600;
         var chunkX = sampleX >> 4;
@@ -300,21 +299,9 @@ public class PrecomputedCacheFileTests : IDisposable
         var baseX = chunkX << 4;
         var baseY = chunkY << 4;
 
-        // Capture per-cell ground truth from the runtime baker.
-        var truthMask = new byte[CellsPerChunk];
-        var truthBakedSourceZ = new sbyte[CellsPerChunk];
-        var truthN = new sbyte[CellsPerChunk];
-        var truthNE = new sbyte[CellsPerChunk];
-        var truthE = new sbyte[CellsPerChunk];
-        var truthSE = new sbyte[CellsPerChunk];
-        var truthS = new sbyte[CellsPerChunk];
-        var truthSW = new sbyte[CellsPerChunk];
-        var truthW = new sbyte[CellsPerChunk];
-        var truthNW = new sbyte[CellsPerChunk];
-
-        // Tier 2 record stores landZ (avg) per cell.
-        var landZ = new sbyte[CellsPerChunk];
-
+        // Build a full WalkabilityChunk from the live baker's output. This matches what
+        // the bake tool now writes for Tier 2.
+        var truth = new WalkabilityChunk();
         for (var dy = 0; dy < 16; dy++)
         {
             for (var dx = 0; dx < 16; dx++)
@@ -323,20 +310,19 @@ public class PrecomputedCacheFileTests : IDisposable
                 var y = baseY + dy;
                 var cell = (dy << 4) | dx;
                 map.GetAverageZ(x, y, out _, out var avgZ, out _);
-                landZ[cell] = (sbyte)avgZ;
                 var standingZ = (sbyte)StaticWalkabilityBaker.ComputeStandingZ(map, x, y, avgZ);
                 var result = StaticWalkabilityBaker.ComputeMaskAt(map, x, y, standingZ);
 
-                truthMask[cell] = result.Mask;
-                truthBakedSourceZ[cell] = standingZ;
-                truthN[cell]  = result.DestZ_N;
-                truthNE[cell] = result.DestZ_NE;
-                truthE[cell]  = result.DestZ_E;
-                truthSE[cell] = result.DestZ_SE;
-                truthS[cell]  = result.DestZ_S;
-                truthSW[cell] = result.DestZ_SW;
-                truthW[cell]  = result.DestZ_W;
-                truthNW[cell] = result.DestZ_NW;
+                truth.Mask[cell] = result.Mask;
+                truth.BakedSourceZ[cell] = standingZ;
+                truth.DestZN[cell]  = result.DestZ_N;
+                truth.DestZNE[cell] = result.DestZ_NE;
+                truth.DestZE[cell]  = result.DestZ_E;
+                truth.DestZSE[cell] = result.DestZ_SE;
+                truth.DestZS[cell]  = result.DestZ_S;
+                truth.DestZSW[cell] = result.DestZ_SW;
+                truth.DestZW[cell]  = result.DestZ_W;
+                truth.DestZNW[cell] = result.DestZ_NW;
             }
         }
 
@@ -350,7 +336,7 @@ public class PrecomputedCacheFileTests : IDisposable
             }
             var slot = chunkX * idx.ChunksY + chunkY;
             idx.Tiers[slot] = Tier2_SlopeOnlyLand;
-            idx.Tier2Records[slot] = (sbyte[])landZ.Clone();
+            idx.Tier2Records[slot] = truth;
         });
 
         using var file = PrecomputedCacheFile.Open(path);
@@ -360,16 +346,16 @@ public class PrecomputedCacheFileTests : IDisposable
 
         for (var c = 0; c < CellsPerChunk; c++)
         {
-            Assert.Equal(truthMask[c], dst.Mask[c]);
-            Assert.Equal(truthBakedSourceZ[c], dst.BakedSourceZ[c]);
-            Assert.Equal(truthN[c],  dst.DestZN[c]);
-            Assert.Equal(truthNE[c], dst.DestZNE[c]);
-            Assert.Equal(truthE[c],  dst.DestZE[c]);
-            Assert.Equal(truthSE[c], dst.DestZSE[c]);
-            Assert.Equal(truthS[c],  dst.DestZS[c]);
-            Assert.Equal(truthSW[c], dst.DestZSW[c]);
-            Assert.Equal(truthW[c],  dst.DestZW[c]);
-            Assert.Equal(truthNW[c], dst.DestZNW[c]);
+            Assert.Equal(truth.Mask[c], dst.Mask[c]);
+            Assert.Equal(truth.BakedSourceZ[c], dst.BakedSourceZ[c]);
+            Assert.Equal(truth.DestZN[c],  dst.DestZN[c]);
+            Assert.Equal(truth.DestZNE[c], dst.DestZNE[c]);
+            Assert.Equal(truth.DestZE[c],  dst.DestZE[c]);
+            Assert.Equal(truth.DestZSE[c], dst.DestZSE[c]);
+            Assert.Equal(truth.DestZS[c],  dst.DestZS[c]);
+            Assert.Equal(truth.DestZSW[c], dst.DestZSW[c]);
+            Assert.Equal(truth.DestZW[c],  dst.DestZW[c]);
+            Assert.Equal(truth.DestZNW[c], dst.DestZNW[c]);
         }
         Assert.False(dst.HasAnyMultiZ);
     }
@@ -773,7 +759,8 @@ public class PrecomputedCacheFileTests : IDisposable
         public byte[] IndexFlags;
         public WalkabilityChunk[] Tier3Chunks;
         public Tier1Record[] Tier1Records;
-        public sbyte[][] Tier2Records;
+        // v3: Tier 2 storage is the full per-cell record (Tier 3 minus multi-Z).
+        public WalkabilityChunk[] Tier2Records;
     }
 
     /// <summary>
@@ -795,7 +782,7 @@ public class PrecomputedCacheFileTests : IDisposable
             IndexFlags = new byte[totalChunks],
             Tier3Chunks = new WalkabilityChunk[totalChunks],
             Tier1Records = new Tier1Record[totalChunks],
-            Tier2Records = new sbyte[totalChunks][]
+            Tier2Records = new WalkabilityChunk[totalChunks]
         };
         builder(idx);
 
@@ -854,11 +841,12 @@ public class PrecomputedCacheFileTests : IDisposable
                     }
                 case Tier2_SlopeOnlyLand:
                     {
-                        var landZ = idx.Tier2Records[i] ?? throw new InvalidOperationException(
-                            $"Slot {i} marked Tier 2 but no landZ record supplied."
+                        // v3 layout = Tier 3 minus multi-Z bitmap.
+                        var ch = idx.Tier2Records[i] ?? throw new InvalidOperationException(
+                            $"Slot {i} marked Tier 2 but no chunk record supplied."
                         );
                         idx.FileOffsets[i] = checked((uint)dataPos);
-                        WriteSbyteArray(bw, landZ);
+                        WriteTier3Payload(bw, ch, hasMultiZ: false);
                         dataPos += Tier2PayloadSize;
                         break;
                     }

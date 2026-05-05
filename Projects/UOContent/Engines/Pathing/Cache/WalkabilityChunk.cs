@@ -35,6 +35,22 @@ internal sealed class WalkabilityChunk
     /// <summary>True if any cell in this chunk has more than one walkable surface (set during build).</summary>
     public bool HasAnyMultiZ;
 
+    /// <summary>
+    /// v5 Tier 4 strata: per multi-Z cell, the list of distinct (sourceZ, mask, 8 destZs)
+    /// answers that ComputeMaskAt produces as sourceZ varies. Layout in the flat byte
+    /// array: <c>{ count: u8, [sourceZ: sbyte, mask: byte, dN..NW: 8 sbytes] × count }</c>
+    /// per cell, packed by ascending cellIndex of multi-Z cells (the same iteration order
+    /// the bake tool used). Null/empty unless the chunk loaded a v5 strata section.
+    /// </summary>
+    public byte[] Strata;
+
+    /// <summary>
+    /// Per-multi-Z-cell start offset into <see cref="Strata"/>. Indexed by cellIndex
+    /// for cells where the multi-Z bit is set; -1 (or the cell isn't multi-Z) means
+    /// no strata entry for this cell. Built at chunk-load time when Strata is parsed.
+    /// </summary>
+    public int[] StrataOffsetByCell;
+
     public bool IsCellMultiZ(int cellIndex) => (MultiZCells[cellIndex >> 3] & (1 << (cellIndex & 7))) != 0;
 
     public void MarkCellMultiZ(int cellIndex)
