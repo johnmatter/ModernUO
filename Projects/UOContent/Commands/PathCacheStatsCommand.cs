@@ -27,5 +27,6 @@ public static class PathCacheStatsCommand
         e.Mobile.SendMessage($"Evictions (LRU cap): {stats.EvictionsByLruCap}");
         e.Mobile.SendMessage($"Divergences (shadow mode): {stats.DivergencesShadowMode}");
         e.Mobile.SendMessage($"Builds total: {stats.BuildsTotal}");
+        e.Mobile.SendMessage($"Loaded from file: {stats.LoadedFromFile}");
     }
 }

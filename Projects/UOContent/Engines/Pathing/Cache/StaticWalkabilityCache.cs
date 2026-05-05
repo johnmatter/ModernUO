@@ -21,6 +21,13 @@ public sealed class StaticWalkabilityCache
 
     private readonly Dictionary<long, WalkabilityChunk> _chunks = new();
 
+    /// <summary>
+    /// Per-mapId precomputed-cache files. Indexed by mapId (uses small dictionary
+    /// rather than an array because mapId 0x7F (Internal) would otherwise force a
+    /// 128-slot array for what is at most ~6 entries.)
+    /// </summary>
+    private readonly Dictionary<int, PrecomputedCacheFile> _precomputed = new();
+
     // Telemetry counters
     private long _hits;
     private long _missesNotBuilt;
@@ -32,6 +39,7 @@ public sealed class StaticWalkabilityCache
     private long _evictionsByLruCap;
     private long _divergencesShadowMode;
     private long _buildsTotal;
+    private long _loadedFromFile;
 
     private StaticWalkabilityCache() { }
 
@@ -56,8 +64,48 @@ public sealed class StaticWalkabilityCache
         evictionsByDeactivation: _evictionsByDeactivation,
         evictionsByLruCap: _evictionsByLruCap,
         divergencesShadowMode: _divergencesShadowMode,
-        buildsTotal: _buildsTotal
+        buildsTotal: _buildsTotal,
+        loadedFromFile: _loadedFromFile
     );
+
+    /// <summary>
+    /// Open a pre-baked <c>.swb</c> file produced by <c>tools/BakeStaticWalkabilityCache</c>
+    /// and register it for the given <paramref name="mapId"/>. Subsequent <see cref="TryGetMask"/>
+    /// queries for that mapId resolve missing chunks from the file before falling
+    /// through to the runtime baker. Replaces any previously loaded file for the
+    /// same mapId (the old file is disposed). Throws on a malformed file
+    /// (caller's choice whether to log-and-continue at the call site).
+    /// </summary>
+    public void LoadPrecomputed(int mapId, string path)
+    {
+        var file = PrecomputedCacheFile.Open(path);
+        if (file.MapId != mapId)
+        {
+            file.Dispose();
+            throw new System.IO.InvalidDataException(
+                $"Precomputed file '{path}' was baked for map {file.MapId}, expected {mapId}."
+            );
+        }
+        if (_precomputed.TryGetValue(mapId, out var existing))
+        {
+            existing.Dispose();
+        }
+        _precomputed[mapId] = file;
+    }
+
+    /// <summary>
+    /// Drop and dispose all loaded precomputed files. Used by tests to ensure a
+    /// clean state between cases. Does NOT touch resident chunks or counters —
+    /// pair with <see cref="Clear"/> if a full reset is needed.
+    /// </summary>
+    public void UnloadAllPrecomputed()
+    {
+        foreach (var (_, file) in _precomputed)
+        {
+            file.Dispose();
+        }
+        _precomputed.Clear();
+    }
 
     /// <summary>
     /// Drop all cached chunks AND zero every telemetry counter. Used by the
@@ -78,6 +126,7 @@ public sealed class StaticWalkabilityCache
         _evictionsByLruCap = 0;
         _divergencesShadowMode = 0;
         _buildsTotal = 0;
+        _loadedFromFile = 0;
     }
 
     /// <summary>
@@ -208,7 +257,7 @@ public sealed class StaticWalkabilityCache
         var hitKindResult = CacheHitKind.Hit;
         if (!_chunks.TryGetValue(key, out var chunk))
         {
-            chunk = BuildChunk(map, chunkX, chunkY);
+            chunk = ResolveMissingChunk(map, chunkX, chunkY);
             _chunks[key] = chunk;
             hitKindResult = CacheHitKind.Miss_NotBuilt;
         }
@@ -217,6 +266,8 @@ public sealed class StaticWalkabilityCache
             var sector = map.GetRealSector(chunkX, chunkY);
             if (chunk.BuiltMultisVersion != sector.MultisVersion)
             {
+                // Stale chunk — always rebuild via the runtime baker. Precomputed files
+                // reflect the cold static world and would re-read the same stale answer.
                 chunk = BuildChunk(map, chunkX, chunkY);
                 _chunks[key] = chunk;
                 hitKindResult = CacheHitKind.Miss_DirtyRebuild;
@@ -282,6 +333,45 @@ public sealed class StaticWalkabilityCache
         hitKind = hitKindResult;
 
         return true;
+    }
+
+    /// <summary>
+    /// Chunk-miss resolution: consult any loaded precomputed file for this map
+    /// before falling through to the runtime baker. Tier 0 is synthesized as an
+    /// all-zero <see cref="WalkabilityChunk"/> (no I/O); Tier 3 reads ~2.6 KB
+    /// from the file; missing-from-file or no-file-loaded falls through to
+    /// <see cref="BuildChunk"/>.
+    /// </summary>
+    private WalkabilityChunk ResolveMissingChunk(Map map, int chunkX, int chunkY)
+    {
+        if (_precomputed.TryGetValue(map.MapID, out var file))
+        {
+            if (file.IsTier0(chunkX, chunkY))
+            {
+                var chunk = new WalkabilityChunk();
+                // mask/destZ arrays already zero-initialised; Tier 0 means no walkable surface,
+                // so MovementImpl will see mask=0 and report all 8 directions impassable.
+                var sector = map.GetRealSector(chunkX, chunkY);
+                chunk.BuiltMultisVersion = sector.MultisVersion;
+                _loadedFromFile++;
+                return chunk;
+            }
+
+            if (!file.IsNotInFile(chunkX, chunkY))
+            {
+                var chunk = new WalkabilityChunk();
+                if (file.TryReadChunk(chunkX, chunkY, chunk))
+                {
+                    var sector = map.GetRealSector(chunkX, chunkY);
+                    chunk.BuiltMultisVersion = sector.MultisVersion;
+                    _loadedFromFile++;
+                    return chunk;
+                }
+                // Fall through on read failure — the loader logs the warning.
+            }
+        }
+
+        return BuildChunk(map, chunkX, chunkY);
     }
 
     private WalkabilityChunk BuildChunk(Map map, int chunkX, int chunkY)

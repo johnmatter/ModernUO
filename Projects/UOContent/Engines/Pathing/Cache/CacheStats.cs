@@ -15,7 +15,8 @@ public readonly struct CacheStats(
     long evictionsByDeactivation,
     long evictionsByLruCap,
     long divergencesShadowMode,
-    long buildsTotal
+    long buildsTotal,
+    long loadedFromFile
 )
 {
     public readonly int ResidentChunks = residentChunks;
@@ -29,4 +30,10 @@ public readonly struct CacheStats(
     public readonly long EvictionsByLruCap = evictionsByLruCap;
     public readonly long DivergencesShadowMode = divergencesShadowMode;
     public readonly long BuildsTotal = buildsTotal;
+
+    /// <summary>
+    /// Number of chunk-miss resolutions served from a precomputed <c>.swb</c> file
+    /// (Tier 3 read or Tier 0 synthesis) rather than the runtime baker. Plan 2E.1.B.
+    /// </summary>
+    public readonly long LoadedFromFile = loadedFromFile;
 }
