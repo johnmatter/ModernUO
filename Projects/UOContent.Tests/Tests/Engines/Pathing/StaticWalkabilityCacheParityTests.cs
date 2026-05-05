@@ -17,6 +17,7 @@ public class StaticWalkabilityCacheParityTests
     [Theory]
     [InlineData("britain_inn_dense", 1480, 1610, 32)]
     [InlineData("trammel_open_plain", 1500, 1600, 32)]
+    [InlineData("britain_causeway", 1475, 1641, 32)]
     public void CacheMatchesBaker(string label, int xStart, int yStart, int size)
     {
         var cache = StaticWalkabilityCache.Instance;
