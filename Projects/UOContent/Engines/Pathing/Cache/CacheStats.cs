@@ -11,6 +11,7 @@ public readonly struct CacheStats(
     long missesDirtyRebuild,
     long fallthroughMultiZ,
     long fallthroughOffMap,
+    long fallthroughSourceZMismatch,
     long evictionsByDeactivation,
     long evictionsByLruCap,
     long divergencesShadowMode,
@@ -23,6 +24,7 @@ public readonly struct CacheStats(
     public readonly long MissesDirtyRebuild = missesDirtyRebuild;
     public readonly long FallthroughMultiZ = fallthroughMultiZ;
     public readonly long FallthroughOffMap = fallthroughOffMap;
+    public readonly long FallthroughSourceZMismatch = fallthroughSourceZMismatch;
     public readonly long EvictionsByDeactivation = evictionsByDeactivation;
     public readonly long EvictionsByLruCap = evictionsByLruCap;
     public readonly long DivergencesShadowMode = divergencesShadowMode;

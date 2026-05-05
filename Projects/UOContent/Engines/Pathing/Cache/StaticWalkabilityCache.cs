@@ -27,6 +27,7 @@ public sealed class StaticWalkabilityCache
     private long _missesDirtyRebuild;
     private long _fallthroughMultiZ;
     private long _fallthroughOffMap;
+    private long _fallthroughSourceZMismatch;
     private long _evictionsByDeactivation;
     private long _evictionsByLruCap;
     private long _divergencesShadowMode;
@@ -51,6 +52,7 @@ public sealed class StaticWalkabilityCache
         missesDirtyRebuild: _missesDirtyRebuild,
         fallthroughMultiZ: _fallthroughMultiZ,
         fallthroughOffMap: _fallthroughOffMap,
+        fallthroughSourceZMismatch: _fallthroughSourceZMismatch,
         evictionsByDeactivation: _evictionsByDeactivation,
         evictionsByLruCap: _evictionsByLruCap,
         divergencesShadowMode: _divergencesShadowMode,
@@ -71,6 +73,7 @@ public sealed class StaticWalkabilityCache
         _missesDirtyRebuild = 0;
         _fallthroughMultiZ = 0;
         _fallthroughOffMap = 0;
+        _fallthroughSourceZMismatch = 0;
         _evictionsByDeactivation = 0;
         _evictionsByLruCap = 0;
         _divergencesShadowMode = 0;
@@ -231,6 +234,17 @@ public sealed class StaticWalkabilityCache
         {
             hitKind = CacheHitKind.Fallthrough_MultiZ;
             _fallthroughMultiZ++;
+            return false;
+        }
+
+        // Source-Z guard (Plan 2C Part 2.1): the cache stores one answer per cell, baked
+        // for sourceZ == BakedSourceZ. Queries with a different source-Z would diverge from
+        // the slow path. StepHeight tolerance accepts the engine's own per-step Z change
+        // envelope (1-unit Z jitter from incremental movement is OK).
+        if (Math.Abs(sourceZ - chunk.BakedSourceZ[cellIndex]) > StepHeight)
+        {
+            hitKind = CacheHitKind.Fallthrough_SourceZMismatch;
+            _fallthroughSourceZMismatch++;
             return false;
         }
 

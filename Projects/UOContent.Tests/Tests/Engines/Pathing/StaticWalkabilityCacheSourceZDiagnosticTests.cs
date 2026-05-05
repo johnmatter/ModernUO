@@ -19,19 +19,22 @@ public class StaticWalkabilityCacheSourceZDiagnosticTests
     [Theory]
     [InlineData("trammel_open_plain", 1500, 1600, 32, false)]   // no non-vacuity guard
     [InlineData("britain_inn_dense", 1480, 1610, 32, false)]    // no non-vacuity guard
-    [InlineData("britain_causeway", 1475, 1641, 32, true)]      // GUARD: must show divergences
-    public void SourceZ_Sweep_DivergenceHistogram(
-        string label, int xStart, int yStart, int size, bool requireDivergences)
+    [InlineData("britain_causeway", 1475, 1641, 32, true)]      // GUARD: must trigger source-Z fallthrough
+    public void SourceZ_Sweep_GuardEliminatesAllDivergences(
+        string label, int xStart, int yStart, int size, bool requireSourceZFallthrough)
     {
-        StaticWalkabilityCache.Instance.Clear();
+        var cache = StaticWalkabilityCache.Instance;
+        cache.Clear();
         var map = Map.Maps[1];
         Assert.NotNull(map);
 
         var stub = new DiagnosticStubMobile();
         stub.MoveToWorld(new Point3D(xStart, yStart, 0), map);
 
-        // divergencesByDelta[deltaIndex] counts cell-direction pairs where
-        // the cache's answer differs from the slow path's at that source-Z offset.
+        // After Plan 2C Part 2.1's source-Z guard: a query with |loc.Z - BakedSourceZ| > StepHeight
+        // routes to Fallthrough_SourceZMismatch instead of returning a potentially-wrong answer.
+        // This test verifies (a) zero divergences across all source-Z deltas (correctness), and
+        // (b) the source-Z fallthrough counter actually fires in multi-Z terrain (non-vacuity).
         var divergencesByDelta = new int[SourceZDeltas.Length];
         var samplesByDelta = new int[SourceZDeltas.Length];
         var fallthroughsByDelta = new int[SourceZDeltas.Length];
@@ -70,9 +73,10 @@ public class StaticWalkabilityCacheSourceZDiagnosticTests
             }
         }
 
+        var stats = cache.GetStats();
         stub.Delete();
 
-        _output.WriteLine($"[{label}] source-Z sweep");
+        _output.WriteLine($"[{label}] source-Z sweep (post-guard)");
         var totalDivergences = 0;
         for (var dIdx = 0; dIdx < SourceZDeltas.Length; dIdx++)
         {
@@ -82,14 +86,20 @@ public class StaticWalkabilityCacheSourceZDiagnosticTests
             );
             totalDivergences += divergencesByDelta[dIdx];
         }
-        _output.WriteLine($"  TOTAL divergences: {totalDivergences}");
+        _output.WriteLine($"  TOTAL divergences: {totalDivergences} (guard target: 0)");
+        _output.WriteLine($"  Source-Z fallthroughs (counter): {stats.FallthroughSourceZMismatch}");
 
-        if (requireDivergences)
+        // Correctness: the guard MUST eliminate all source-Z divergences.
+        Assert.Equal(0, totalDivergences);
+
+        // Non-vacuity for the causeway region: the source-Z guard must actually fire,
+        // not just pass-through everything (which would mean we accidentally bypassed it).
+        if (requireSourceZFallthrough)
         {
             Assert.True(
-                totalDivergences > 0,
-                $"[{label}] non-vacuity: expected source-Z divergences in multi-Z terrain but found none — " +
-                "either the cache was unexpectedly correct (great!) or the test isn't exercising real multi-Z cells."
+                stats.FallthroughSourceZMismatch > 0,
+                $"[{label}] non-vacuity: expected the source-Z guard to fire (delta=±15/±25 queries) " +
+                "but FallthroughSourceZMismatch counter is 0. The guard may have been bypassed."
             );
         }
     }

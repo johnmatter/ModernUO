@@ -48,7 +48,9 @@ public static class CachedMovementCheck
             out var cacheKind
         );
 
-        if (cacheKind is CacheHitKind.Fallthrough_MultiZ or CacheHitKind.Fallthrough_OffMap)
+        if (cacheKind is CacheHitKind.Fallthrough_MultiZ
+            or CacheHitKind.Fallthrough_OffMap
+            or CacheHitKind.Fallthrough_SourceZMismatch)
         {
             hitKind = CheckHitKind.Fallthrough;
             return false;

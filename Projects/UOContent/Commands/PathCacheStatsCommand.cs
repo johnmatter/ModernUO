@@ -22,6 +22,7 @@ public static class PathCacheStatsCommand
         e.Mobile.SendMessage($"Misses (dirty rebuild): {stats.MissesDirtyRebuild}");
         e.Mobile.SendMessage($"Fallthrough multi-Z: {stats.FallthroughMultiZ}");
         e.Mobile.SendMessage($"Fallthrough off-map: {stats.FallthroughOffMap}");
+        e.Mobile.SendMessage($"Fallthrough source-Z mismatch: {stats.FallthroughSourceZMismatch}");
         e.Mobile.SendMessage($"Evictions (deactivation): {stats.EvictionsByDeactivation}");
         e.Mobile.SendMessage($"Evictions (LRU cap): {stats.EvictionsByLruCap}");
         e.Mobile.SendMessage($"Divergences (shadow mode): {stats.DivergencesShadowMode}");
