@@ -302,8 +302,10 @@ public sealed class StaticWalkabilityCache
                 chunk.DestZW[cell]  = result.DestZ_W;
                 chunk.DestZNW[cell] = result.DestZ_NW;
 
-                // Multi-Z detection: count walkable surfaces at this cell.
-                if (CountWalkableSurfaces(map, x, y) > 1)
+                // Multi-Z detection (Plan 2C Part 1): Z-aware reachability check.
+                // A cell is multi-Z only if >=2 surfaces are reachable from sourceZ —
+                // mirrors the baker's CheckStaticStep filter so we don't over-mark.
+                if (CountReachableSurfaces(map, x, y, sourceZ) > 1)
                 {
                     chunk.MarkCellMultiZ(cell);
                 }
@@ -320,8 +322,11 @@ public sealed class StaticWalkabilityCache
     /// Over-counting is safe — false positives route the cell to the MovementImpl slow
     /// path harmlessly. Under-counting would be dangerous (would let the cache answer
     /// for a multi-Z cell). True multi-Z encoding is deferred to Plan 2C.
+    ///
+    /// Plan 2C Part 1: kept around for diagnostic comparison only — production code
+    /// uses CountReachableSurfaces below.
     /// </summary>
-    private static int CountWalkableSurfaces(Map map, int x, int y)
+    internal static int CountWalkableSurfaces(Map map, int x, int y)
     {
         var count = 0;
         foreach (var tile in map.Tiles.GetStaticAndMultiTiles(x, y))
@@ -339,6 +344,63 @@ public sealed class StaticWalkabilityCache
         if (!landTile.Ignored && (landFlags & TileFlag.Impassable) == 0)
         {
             count++;
+        }
+
+        return count;
+    }
+
+    private const int PersonHeight = 16;
+    private const int StepHeight = 2;
+
+    /// <summary>
+    /// Z-aware multi-Z detection: counts walkable surfaces that are actually reachable
+    /// from a creature standing at sourceZ. Mirrors the filter logic in
+    /// StaticWalkabilityBaker.CheckStaticStep so cells flagged multi-Z here are exactly
+    /// those where the baker would have multiple distinct candidate destinations.
+    ///
+    /// A surface is reachable when:
+    ///   1. itemData.Surface && !itemData.Impassable
+    ///   2. stepTop >= itemTop (creature can step UP onto it)
+    ///   3. sourceZ + PersonHeight > itemZ && itemZ + itemData.Height > sourceZ (vertical overlap)
+    /// </summary>
+    internal static int CountReachableSurfaces(Map map, int x, int y, sbyte sourceZ)
+    {
+        var startTop = sourceZ + PersonHeight;
+        var stepTop = startTop + StepHeight;
+        var count = 0;
+
+        foreach (var tile in map.Tiles.GetStaticAndMultiTiles(x, y))
+        {
+            var data = TileData.ItemTable[tile.ID & TileData.MaxItemValue];
+            if (!data.Surface || data.Impassable)
+            {
+                continue;
+            }
+
+            var itemZ = tile.Z;
+            var itemTop = data.Bridge ? itemZ : itemZ + data.Height;
+
+            if (stepTop < itemTop)
+            {
+                continue;
+            }
+
+            if (sourceZ + PersonHeight > itemZ && itemZ + data.Height > sourceZ)
+            {
+                count++;
+            }
+        }
+
+        // Land surface check — same shape, but use GetAverageZ for the land's effective top.
+        var landTile = map.Tiles.GetLandTile(x, y);
+        var landFlags = TileData.LandTable[landTile.ID & TileData.MaxLandValue].Flags;
+        if (!landTile.Ignored && (landFlags & TileFlag.Impassable) == 0)
+        {
+            map.GetAverageZ(x, y, out var landZ, out _, out var landTop);
+            if (stepTop >= landZ && sourceZ + PersonHeight > landZ && landTop > sourceZ)
+            {
+                count++;
+            }
         }
 
         return count;
