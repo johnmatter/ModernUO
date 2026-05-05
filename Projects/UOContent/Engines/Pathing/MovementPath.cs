@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using Server.Engines.Pathing;
+using Server.Engines.Pathing.Cache;
 using Server.Items;
 using Server.Mobiles;
 using Server.PathAlgorithms;
@@ -75,6 +76,7 @@ namespace Server
         {
             CommandSystem.Register("Path", AccessLevel.GameMaster, Path_OnCommand);
             PathfindRecorder.Configure();
+            CacheEvictionTimer.Configure();
         }
 
         [Usage("Path")]

@@ -76,6 +76,66 @@ public sealed class StaticWalkabilityCache
     }
 
     /// <summary>
+    /// Walk all resident chunks and evict any whose owning sector is !Active and
+    /// whose LastDeactivatedAt is older than `gracePeriod`. Called by CacheEvictionTimer
+    /// every few seconds; also callable directly from tests.
+    /// </summary>
+    public void RunEvictionSweep(System.TimeSpan gracePeriod)
+    {
+        if (_chunks.Count == 0)
+        {
+            return;
+        }
+
+        var threshold = Core.Now - gracePeriod;
+
+        // Snapshot keys so we can mutate during iteration.
+        var keysToEvict = new System.Collections.Generic.List<long>();
+        foreach (var (key, chunk) in _chunks)
+        {
+            // Decode key back to (mapId, chunkX, chunkY)
+            DecodeKey(key, out var mapId, out var chunkX, out var chunkY);
+            if (mapId < 0 || mapId >= Map.Maps.Length)
+            {
+                keysToEvict.Add(key);
+                continue;
+            }
+            var map = Map.Maps[mapId];
+            if (map == null)
+            {
+                keysToEvict.Add(key);
+                continue;
+            }
+            var sector = map.GetRealSector(chunkX, chunkY);
+            if (!sector.Active && sector.LastDeactivatedAt <= threshold && sector.LastDeactivatedAt != default)
+            {
+                keysToEvict.Add(key);
+            }
+        }
+
+        foreach (var key in keysToEvict)
+        {
+            _chunks.Remove(key);
+            _evictionsByDeactivation++;
+        }
+
+        if (keysToEvict.Count > 0)
+        {
+            logger.Debug(
+                "Evicted {Count} chunk(s) by sector-deactivation; resident set now {Resident}",
+                keysToEvict.Count, _chunks.Count
+            );
+        }
+    }
+
+    internal static void DecodeKey(long key, out int mapId, out int chunkX, out int chunkY)
+    {
+        mapId  = (int)((key >> 32) & 0xFFFF);
+        chunkX = (int)((key >> 16) & 0xFFFF);
+        chunkY = (int)(key & 0xFFFF);
+    }
+
+    /// <summary>
     /// Increment the shadow-mode divergence counter. Called by CachedMovementCheck
     /// (Task 10+) when the cache's answer disagrees with MovementImpl during the
     /// canary observation window. Surfaced via GetStats().DivergencesShadowMode.
