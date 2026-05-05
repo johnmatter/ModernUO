@@ -48,6 +48,9 @@ namespace Server.Movement
             {
                 var cacheOk = CachedMovementCheck.TryCheck(m, map, loc, d, out var cachedZ, out var hitKind);
 
+                // Shadow recording is intentionally bypassed once useCache is on:
+                // useCache should only be enabled after shadow has validated parity, so
+                // post-commit divergence monitoring is moot and the perf win matters more.
                 if (hitKind == CheckHitKind.Hit && useCache)
                 {
                     newZ = cachedZ;
