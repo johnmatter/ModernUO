@@ -75,8 +75,6 @@ public sealed class StaticWalkabilityCache
         _evictionsByLruCap = 0;
         _divergencesShadowMode = 0;
         _buildsTotal = 0;
-
-        logger.Information("StaticWalkabilityCache cleared");
     }
 
     /// <summary>
