@@ -28,7 +28,6 @@ public class StaticWalkabilityCacheParityTests
         var disagreements = 0;
         var samples = 0;
         var multiZ = 0;
-        var nonDefault = 0;
 
         for (var x = xStart; x < xStart + size; x++)
         {
@@ -53,6 +52,8 @@ public class StaticWalkabilityCacheParityTests
                 {
                     multiZ++;
                     continue;
+                    // TODO(Plan 2C): once multi-Z encoding lands, this branch should
+                    // assert against the (z, mask)[] result instead of skipping.
                 }
 
                 Assert.True(ok, $"Cache returned !ok at ({x},{y}) hitKind={hitKind}");
@@ -73,12 +74,12 @@ public class StaticWalkabilityCacheParityTests
             }
         }
 
-        _output.WriteLine($"[{label}] samples={samples} disagreements={disagreements} multiZ={multiZ} nonDefault={nonDefault}");
+        _output.WriteLine($"[{label}] samples={samples} disagreements={disagreements} multiZ={multiZ}");
 
         // Non-vacuity: at least the inn region must have at least one cell that produced a real cache answer.
         if (label == "britain_inn_dense")
         {
-            Assert.True(samples - multiZ - nonDefault > 0, "expected real cache answers in dense region");
+            Assert.True(samples - multiZ > 0, "expected real cache answers in dense region");
         }
 
         Assert.Equal(0, disagreements);
