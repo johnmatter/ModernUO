@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using Server.Engines.Pathing.Cache;
 using Server.Items;
 using Server.Mobiles;
+using Server.Systems.FeatureFlags;
 
 namespace Server.Movement
 {
@@ -38,6 +40,36 @@ namespace Server.Movement
         }
 
         public bool CheckMovement(Mobile m, Map map, Point3D loc, Direction d, out int newZ)
+        {
+            var shadow = PathfindingFeatureFlags.PathfindingCacheShadow;
+            var useCache = PathfindingFeatureFlags.PathfindingCacheUseForMovement;
+
+            if (shadow || useCache)
+            {
+                var cacheOk = CachedMovementCheck.TryCheck(m, map, loc, d, out var cachedZ, out var hitKind);
+
+                if (hitKind == CheckHitKind.Hit && useCache)
+                {
+                    newZ = cachedZ;
+                    return cacheOk;
+                }
+
+                var slowOk = CheckSlowPath(m, map, loc, d, out var slowZ);
+
+                if (shadow && hitKind == CheckHitKind.Hit
+                    && (cacheOk != slowOk || (cacheOk && cachedZ != slowZ)))
+                {
+                    StaticWalkabilityCache.Instance.RecordDivergence();
+                }
+
+                newZ = slowZ;
+                return slowOk;
+            }
+
+            return CheckSlowPath(m, map, loc, d, out newZ);
+        }
+
+        private bool CheckSlowPath(Mobile m, Map map, Point3D loc, Direction d, out int newZ)
         {
             if (map == null || map == Map.Internal)
             {
