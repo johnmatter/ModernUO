@@ -1,0 +1,86 @@
+[
+  {
+    "Key": "player_trading",
+    "Description": "Allow secure trades between players",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Economy"
+  },
+  {
+    "Key": "vendor_purchase",
+    "Description": "Allow purchasing from NPC vendors",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Economy"
+  },
+  {
+    "Key": "vendor_sell",
+    "Description": "Allow selling to NPC vendors",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Economy"
+  },
+  {
+    "Key": "player_vendors",
+    "Description": "Allow player vendor interactions (buy/sell)",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Economy"
+  },
+  {
+    "Key": "house_placement",
+    "Description": "Allow new house placements",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Housing"
+  },
+  {
+    "Key": "boat_placement",
+    "Description": "Allow new boat placements",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Housing"
+  },
+  {
+    "Key": "bulk_orders",
+    "Description": "Allow bulk order deeds",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Crafting"
+  },
+  {
+    "Key": "pvp_combat",
+    "Description": "Allow player vs player combat",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Combat"
+  },
+  {
+    "Key": "bank_access",
+    "Description": "Allow bank box access",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Economy"
+  },
+  {
+    "Key": "speedhack_detection",
+    "Description": "Enable speed hack detection and movement throttling",
+    "Enabled": true,
+    "DefaultEnabled": true,
+    "Category": "Combat"
+  },
+  {
+    "Key": "pathfinding_cache_shadow",
+    "Description": "Query the static walkability cache in MovementImpl.CheckMovement and record hit/miss/divergence telemetry. Movement decisions still use the slow path. Off by default.",
+    "Enabled": false,
+    "DefaultEnabled": false,
+    "Category": "Pathfinding"
+  },
+  {
+    "Key": "pathfinding_cache_use_for_movement",
+    "Description": "Substitute the static walkability cache answer when it returns a clean default-walker hit. Multi-Z cells, non-default-walker mobiles, and cache misses still fall through to the slow path. Off by default.",
+    "Enabled": false,
+    "DefaultEnabled": false,
+    "Category": "Pathfinding"
+  }
+]
