@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Server.Logging;
 
@@ -16,7 +17,7 @@ public sealed class StaticWalkabilityCache
 {
     private static readonly ILogger logger = LogFactory.GetLogger(typeof(StaticWalkabilityCache));
 
-    public static StaticWalkabilityCache Instance { get; } = new StaticWalkabilityCache();
+    public static StaticWalkabilityCache Instance { get; } = new();
 
     private readonly Dictionary<long, WalkabilityChunk> _chunks = new();
 
@@ -83,7 +84,7 @@ public sealed class StaticWalkabilityCache
     /// whose LastDeactivatedAt is older than `gracePeriod`. Called by CacheEvictionTimer
     /// every few seconds; also callable directly from tests.
     /// </summary>
-    public void RunEvictionSweep(System.TimeSpan gracePeriod)
+    public void RunEvictionSweep(TimeSpan gracePeriod)
     {
         if (_chunks.Count == 0)
         {
@@ -93,7 +94,7 @@ public sealed class StaticWalkabilityCache
         var threshold = Core.Now - gracePeriod;
 
         // Snapshot keys so we can mutate during iteration.
-        var keysToEvict = new System.Collections.Generic.List<long>();
+        var keysToEvict = new List<long>();
         foreach (var (key, chunk) in _chunks)
         {
             // Decode key back to (mapId, chunkX, chunkY)
@@ -147,10 +148,10 @@ public sealed class StaticWalkabilityCache
         }
 
         // Snapshot to (key, lastTouched). Sort ascending by lastTouched. Evict the first `overflow`.
-        var snapshot = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<long, long>>(_chunks.Count);
+        var snapshot = new List<KeyValuePair<long, long>>(_chunks.Count);
         foreach (var (k, c) in _chunks)
         {
-            snapshot.Add(new System.Collections.Generic.KeyValuePair<long, long>(k, c.LastTouchedTicks));
+            snapshot.Add(new KeyValuePair<long, long>(k, c.LastTouchedTicks));
         }
         snapshot.Sort((a, b) => a.Value.CompareTo(b.Value));
 
@@ -248,14 +249,20 @@ public sealed class StaticWalkabilityCache
         switch (hitKindResult)
         {
             case CacheHitKind.Miss_NotBuilt:
-                _missesNotBuilt++;
-                break;
+                {
+                    _missesNotBuilt++;
+                    break;
+                }
             case CacheHitKind.Miss_DirtyRebuild:
-                _missesDirtyRebuild++;
-                break;
+                {
+                    _missesDirtyRebuild++;
+                    break;
+                }
             case CacheHitKind.Hit:
-                _hits++;
-                break;
+                {
+                    _hits++;
+                    break;
+                }
         }
         hitKind = hitKindResult;
 

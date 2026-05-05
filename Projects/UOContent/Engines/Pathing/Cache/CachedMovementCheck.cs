@@ -109,9 +109,6 @@ public static class CachedMovementCheck
             return true;
         }
 
-        return !bc.CanSwim
-            && !bc.CanFly
-            && !bc.CanOpenDoors
-            && !bc.CanMoveOverObstacles;
+        return !bc.CanSwim && !bc.CanFly && !bc.CanOpenDoors && !bc.CanMoveOverObstacles;
     }
 }

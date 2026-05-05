@@ -1,33 +1,26 @@
 namespace Server.Engines.Pathing.Cache;
 
-public readonly struct StaticWalkabilityResult
+public readonly struct StaticWalkabilityResult(
+    byte mask,
+    sbyte destZn,
+    sbyte destZne,
+    sbyte destZe,
+    sbyte destZse,
+    sbyte destZs,
+    sbyte destZsw,
+    sbyte destZw,
+    sbyte destZnw
+)
 {
-    public readonly byte Mask;
-    public readonly sbyte DestZ_N;
-    public readonly sbyte DestZ_NE;
-    public readonly sbyte DestZ_E;
-    public readonly sbyte DestZ_SE;
-    public readonly sbyte DestZ_S;
-    public readonly sbyte DestZ_SW;
-    public readonly sbyte DestZ_W;
-    public readonly sbyte DestZ_NW;
-
-    public StaticWalkabilityResult(
-        byte mask,
-        sbyte destZN, sbyte destZNE, sbyte destZE, sbyte destZSE,
-        sbyte destZS, sbyte destZSW, sbyte destZW, sbyte destZNW
-    )
-    {
-        Mask = mask;
-        DestZ_N = destZN;
-        DestZ_NE = destZNE;
-        DestZ_E = destZE;
-        DestZ_SE = destZSE;
-        DestZ_S = destZS;
-        DestZ_SW = destZSW;
-        DestZ_W = destZW;
-        DestZ_NW = destZNW;
-    }
+    public readonly byte Mask = mask;
+    public readonly sbyte DestZ_N = destZn;
+    public readonly sbyte DestZ_NE = destZne;
+    public readonly sbyte DestZ_E = destZe;
+    public readonly sbyte DestZ_SE = destZse;
+    public readonly sbyte DestZ_S = destZs;
+    public readonly sbyte DestZ_SW = destZsw;
+    public readonly sbyte DestZ_W = destZw;
+    public readonly sbyte DestZ_NW = destZnw;
 
     public bool IsWalkable(Direction d) => (Mask & (1 << (int)d)) != 0;
 
