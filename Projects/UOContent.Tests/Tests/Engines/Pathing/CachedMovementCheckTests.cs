@@ -122,7 +122,7 @@ public class CachedMovementCheckTests
     {
         public SwimmingStubMobile(Serial serial) : base(serial)
         {
-            Body = 0xC9; // arbitrary horse body (animal — keeps CanOpenDoors=false)
+            Body = 0xC9; // arbitrary body — animal-class behavior not asserted, only CanSwim matters
         }
     }
 }

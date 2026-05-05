@@ -14,12 +14,15 @@ public enum CheckHitKind : byte
 
 /// <summary>
 /// Default-walker fast path through StaticWalkabilityCache. Applies the creature
-/// diagonal corner-cut rule at query time (raw mask bits are ANDed against partner-cell
-/// masks of the SAME source cell — partner cells live in the same chunk).
+/// diagonal corner-cut rule at query time (one partner walkable suffices — the lenient
+/// OR-rule). Partner cells share the source mask byte, so no neighbor-chunk lookup
+/// is needed.
 ///
-/// Mobiles with CanSwim, CanFly, CanOpenDoors, CanMoveOverObstacles, or non-default
-/// behavior are routed to the slow path via NonDefaultWalker. Plan 2C will add overlays
-/// for these capabilities.
+/// Routed to the slow path via NonDefaultWalker:
+///   - non-GM Players (MovementImpl uses the strict AND-rule for diagonals; the cache
+///     only models the OR-rule, so player movement MUST go through the slow path)
+///   - BaseCreatures with CanSwim, CanFly, CanOpenDoors, or CanMoveOverObstacles
+///     (Plan 2C will add overlay bitmaps for the capability flags)
 /// </summary>
 public static class CachedMovementCheck
 {
@@ -92,10 +95,17 @@ public static class CachedMovementCheck
 
     private static bool IsDefaultWalker(Mobile m)
     {
+        // Non-GM Players use the strict AND-rule for diagonal corner-cut (Movement.cs:144-162);
+        // the cache only models the lenient creature OR-rule. Route them to the slow path
+        // before consulting the cache so the fast-path's OR-answer never reaches a player.
+        if (m.Player && m.AccessLevel < AccessLevel.GameMaster)
+        {
+            return false;
+        }
+
         if (m is not BaseCreature bc)
         {
-            // Plain Mobile or PlayerMobile — default walker for the cache's purposes
-            // (we don't path players, but a Mobile with no swim/fly/door is fine).
+            // Plain Mobile or staff (GM+) — default walker for the cache's purposes.
             return true;
         }
 
