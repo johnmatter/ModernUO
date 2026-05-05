@@ -18,31 +18,29 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Server.Engines.Pathing.Cache;
 using Server.Mobiles;
-using Server.PathAlgorithms.FastAStar;
 using CalcMoves = Server.Movement.Movement;
 using MoveImpl = Server.Movement.MovementImpl;
 
 namespace Server.PathAlgorithms.BitmapAStar;
 
 /// <summary>
-/// Plan 2D — cache-direct A* for default-walker mobiles. Mirrors FastAStarAlgorithm's
-/// node management and Find loop verbatim, but `GetSuccessors` issues ONE
-/// <see cref="StaticWalkabilityCache.TryGetMask"/> call per cell expansion (returning
-/// the 8-direction mask + destination Zs) instead of 8 separate
+/// Plan 2D / 2F — unified A* pathfinder. For default-walker mobiles, `GetSuccessors`
+/// issues ONE <see cref="StaticWalkabilityCache.TryGetMask"/> call per cell expansion
+/// (returning the 8-direction mask + destination Zs) instead of 8 separate
 /// <see cref="MovementImpl.CheckMovement"/> orchestrations. Per-cell savings target the
 /// MovementImpl orchestrator overhead (cache lookup, source-Z guard, corner-cut indirection).
 ///
-/// Default-walker only. Non-default-walker mobiles (players below GameMaster, BaseCreature
-/// with CanSwim/CanFly/CanOpenDoors/CanMoveOverObstacles) route the entire Find call to
-/// FastAStarAlgorithm so this implementation never has to model overlay capabilities.
+/// Non-default-walker mobiles (players below GameMaster, BaseCreature with
+/// CanSwim/CanFly/CanOpenDoors/CanMoveOverObstacles) take the per-cell slow path inline:
+/// <see cref="GetSuccessors"/> short-circuits to <see cref="GetSuccessorsSlowPath"/>
+/// for every expansion when <see cref="_currentMobileNeedsSlowPath"/> is set. This
+/// preserves correctness (player AND-rule, capability overlays) without delegating
+/// to a separate algorithm.
 ///
-/// Per-cell fall-through to the MovementImpl slow path occurs when
-/// <see cref="StaticWalkabilityCache.TryGetMask"/> returns Fallthrough_MultiZ /
+/// Per-cell fall-through to the MovementImpl slow path also occurs for default walkers
+/// when <see cref="StaticWalkabilityCache.TryGetMask"/> returns Fallthrough_MultiZ /
 /// Fallthrough_OffMap / Fallthrough_SourceZMismatch. In that case GetSuccessorsSlowPath
-/// reproduces FastAStar's per-direction CalcMoves.CheckMovement loop for that single cell.
-///
-/// Selected via <see cref="Server.Systems.FeatureFlags.PathfindingFeatureFlags.PathfindingUseBitmapAStar"/>;
-/// defaults OFF, MovementPath falls back to FastAStarAlgorithm when the flag is clear.
+/// runs the per-direction CalcMoves.CheckMovement loop for that single cell.
 /// </summary>
 public class BitmapAStarAlgorithm : PathAlgorithm
 {
@@ -73,6 +71,10 @@ public class BitmapAStarAlgorithm : PathAlgorithm
     private static int _xOffset;
     private static int _yOffset;
 
+    // Plan 2F: when set, GetSuccessors always delegates to the per-cell slow path
+    // (preserves player AND-rule and BaseCreature capability overlays). Reset at end of Find.
+    private static bool _currentMobileNeedsSlowPath;
+
     private Point3D _goal;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -98,14 +100,11 @@ public class BitmapAStarAlgorithm : PathAlgorithm
             return null;
         }
 
-        // Non-default walkers (player below GM, or creature with overlay capabilities) are
-        // routed entirely to FastAStarAlgorithm. The cache only models default-walker logic
-        // and players use the strict AND-rule for diagonal corner-cut, which the cache's
-        // lenient OR-rule cannot represent.
-        if (!IsDefaultWalker(m))
-        {
-            return FastAStarAlgorithm.Instance.Find(m, map, start, goal);
-        }
+        // Plan 2F: non-default walkers (player below GM, or creature with overlay
+        // capabilities) need the per-cell slow path on every expansion — the cache only
+        // models the lenient creature OR-rule for default walkers. Set the flag and let
+        // GetSuccessors short-circuit to GetSuccessorsSlowPath inline.
+        _currentMobileNeedsSlowPath = !IsDefaultWalker(m);
 
         Array.Clear(_nodeStates);
 
@@ -236,11 +235,13 @@ public class BitmapAStarAlgorithm : PathAlgorithm
                 }
 
                 _openQueue.Clear();
+                _currentMobileNeedsSlowPath = false;
                 return dirs;
             }
         }
 
         _openQueue.Clear();
+        _currentMobileNeedsSlowPath = false;
         return null;
     }
 
@@ -270,6 +271,14 @@ public class BitmapAStarAlgorithm : PathAlgorithm
         var p3D = new Point3D(px + _xOffset, py + _yOffset, pz);
 
         var vals = _successors;
+
+        // Plan 2F: non-default walkers always use the per-cell slow path (player AND-rule,
+        // capability overlays). Skip the cache entirely for these mobiles.
+        if (_currentMobileNeedsSlowPath)
+        {
+            return GetSuccessorsSlowPath(m, map, px, py, p3D, vals);
+        }
+
         var count = 0;
 
         StaticWalkabilityCache.Instance.TryGetMask(
@@ -398,8 +407,9 @@ public class BitmapAStarAlgorithm : PathAlgorithm
     }
 
     /// <summary>
-    /// Verbatim copy of <see cref="FastAStarAlgorithm"/>'s per-direction CalcMoves.CheckMovement
-    /// loop for a single source cell. Used when the cache returns Fallthrough_* for that cell.
+    /// Per-direction <see cref="CalcMoves.CheckMovement"/> loop for a single source cell.
+    /// Used when the cache returns Fallthrough_* for that cell, or unconditionally when
+    /// <see cref="_currentMobileNeedsSlowPath"/> is true (non-default-walker mobile).
     /// </summary>
     private static int GetSuccessorsSlowPath(Mobile m, Map map, int px, int py, Point3D p3D, int[] vals)
     {
@@ -486,7 +496,8 @@ public class BitmapAStarAlgorithm : PathAlgorithm
 
     /// <summary>
     /// Mirror of <see cref="CachedMovementCheck.IsDefaultWalker"/>. A non-default walker
-    /// causes <see cref="Find"/> to delegate to FastAStarAlgorithm for the entire pathfind.
+    /// causes <see cref="Find"/> to set <see cref="_currentMobileNeedsSlowPath"/> so that
+    /// every <see cref="GetSuccessors"/> call short-circuits to the per-cell slow path.
     /// </summary>
     private static bool IsDefaultWalker(Mobile m)
     {

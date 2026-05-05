@@ -979,7 +979,6 @@ public static class FeatureFlagManager
             // Pathfinding flags
             "pathfinding_cache_shadow"           => PathfindingFeatureFlags.PathfindingCacheShadow = enabled,
             "pathfinding_cache_use_for_movement" => PathfindingFeatureFlags.PathfindingCacheUseForMovement = enabled,
-            "pathfinding_use_bitmap_astar"       => PathfindingFeatureFlags.PathfindingUseBitmapAStar = enabled,
         };
     }
 

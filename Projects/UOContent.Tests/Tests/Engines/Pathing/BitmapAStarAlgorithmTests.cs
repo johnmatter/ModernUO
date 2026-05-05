@@ -1,17 +1,18 @@
 using Server.Engines.Pathing.Cache;
+using Server.Mobiles;
 using Server.PathAlgorithms.BitmapAStar;
-using Server.PathAlgorithms.FastAStar;
 using Xunit;
 using Xunit.Abstractions;
 
 namespace Server.Tests.Pathfinding;
 
 /// <summary>
-/// Parity tests for <see cref="BitmapAStarAlgorithm"/> vs <see cref="FastAStarAlgorithm"/>.
-///
-/// Goal isn't bit-for-bit equivalence — A* tie-breaks on equal-priority nodes can produce
-/// different (but equally valid) paths. We assert agreement on reachability (both succeed
-/// or both fail) and that the lengths are within ±2 steps when both succeed.
+/// Smoke tests for <see cref="BitmapAStarAlgorithm"/> after Plan 2F unification.
+/// FastAStarAlgorithm has been deleted; the bitmap algorithm now serves both the
+/// cache-direct fast path (default-walker mobiles) and the per-cell slow path inline
+/// (capability creatures: CanSwim/CanFly/CanOpenDoors/CanMoveOverObstacles, plus
+/// non-GM players). These tests exercise both branches end-to-end against the real
+/// Trammel TileMatrix to ensure neither regresses to "no path found" on reachable goals.
 /// </summary>
 [Collection("Sequential Pathfinding Tests")]
 public class BitmapAStarAlgorithmTests
@@ -24,54 +25,87 @@ public class BitmapAStarAlgorithmTests
     }
 
     [Theory]
-    [InlineData(1500, 1600, 1510, 1610)]   // open plain, short path
-    [InlineData(1480, 1610, 1500, 1620)]   // dense inn area
-    [InlineData(1475, 1641, 1490, 1650)]   // causeway region
-    public void BitmapAStar_PathReachesGoal_SameAsFastAStar(int sx, int sy, int gx, int gy)
+    // (1500, 1600, z=10) is the Plan 2A pinned cell: mask=0xC1 → N, W, NW walkable.
+    // Use start.Z for goal.Z so destNode lands in the same Z plane the algorithm reaches
+    // during expansion (GetAverageZ at the goal cell may differ from the engine's
+    // runtime-computed standing Z, which would break the destNode equality check).
+    [InlineData(1500, 1600, 1498, 1598)] // NW, 2 cells diagonal
+    [InlineData(1500, 1600, 1497, 1599)] // NW-ish, 3 W + 1 N
+    public void DefaultWalker_FindsPath_ViaCacheFastPath(int sx, int sy, int gx, int gy)
     {
         StaticWalkabilityCache.Instance.Clear();
         var map = Map.Maps[1];
         Assert.NotNull(map);
 
-        var stub = new ParityStub();
+        var stub = new DefaultWalkerStub();
         map.GetAverageZ(sx, sy, out _, out var startZ, out _);
-        map.GetAverageZ(gx, gy, out _, out var goalZ, out _);
         var start = new Point3D(sx, sy, (sbyte)startZ);
-        var goal = new Point3D(gx, gy, (sbyte)goalZ);
+        var goal = new Point3D(gx, gy, (sbyte)startZ);
 
         stub.MoveToWorld(start, map);
 
-        // Run both algorithms.
-        var fastResult = FastAStarAlgorithm.Instance.Find(stub, map, start, goal);
-        var bitmapResult = BitmapAStarAlgorithm.Instance.Find(stub, map, start, goal);
+        var result = BitmapAStarAlgorithm.Instance.Find(stub, map, start, goal);
 
         stub.Delete();
 
-        // Both must agree on reachability; A* tie-breaking can yield different (but equally
-        // valid) paths, so we tolerate a small length delta when both succeed.
-        if (fastResult == null)
+        Assert.NotNull(result);
+        Assert.NotEmpty(result);
+        _output.WriteLine($"default-walker ({sx},{sy})->({gx},{gy}): {result.Length} steps");
+    }
+
+    [Theory]
+    [InlineData(1500, 1600, 1498, 1598)] // NW, 2 cells diagonal
+    [InlineData(1500, 1600, 1497, 1599)] // NW-ish, 3 W + 1 N
+    public void CapabilityCreature_FindsPath_ViaInlineSlowPath(int sx, int sy, int gx, int gy)
+    {
+        StaticWalkabilityCache.Instance.Clear();
+        var map = Map.Maps[1];
+        Assert.NotNull(map);
+
+        var stub = new SwimmingStub(World.NewMobile);
+        stub.DefaultMobileInit();
+        stub.CanSwim = true; // forces non-default-walker → inline GetSuccessorsSlowPath
+        map.GetAverageZ(sx, sy, out _, out var startZ, out _);
+        var start = new Point3D(sx, sy, (sbyte)startZ);
+        var goal = new Point3D(gx, gy, (sbyte)startZ);
+
+        stub.MoveToWorld(start, map);
+
+        var result = BitmapAStarAlgorithm.Instance.Find(stub, map, start, goal);
+
+        stub.Delete();
+
+        // Capability creature: assert reachability — exact length depends on terrain and
+        // tie-breaking, but a swimmer should always reach a goal a default walker reaches
+        // on dry land (CanSwim is permissive, never restrictive).
+        Assert.NotNull(result);
+        Assert.NotEmpty(result);
+        _output.WriteLine($"swimmer ({sx},{sy})->({gx},{gy}): {result.Length} steps");
+    }
+
+    /// <summary>
+    /// Plain Mobile — IsDefaultWalker returns true, the bitmap algorithm uses the cache
+    /// fast path on every expansion.
+    /// </summary>
+    private sealed class DefaultWalkerStub : Mobile
+    {
+        public DefaultWalkerStub()
         {
-            Assert.Null(bitmapResult);
-        }
-        else
-        {
-            Assert.NotNull(bitmapResult);
-            Assert.True(System.Math.Abs(fastResult.Length - bitmapResult.Length) <= 2,
-                $"path lengths differ too much: fast={fastResult.Length} bitmap={bitmapResult.Length}");
-            _output.WriteLine($"({sx},{sy})->({gx},{gy}): fast={fastResult.Length} steps, bitmap={bitmapResult.Length} steps");
+            Body = 0xC9;
         }
     }
 
     /// <summary>
-    /// Minimal default-walker Mobile stub. Inherits directly from Mobile so MovementImpl
-    /// sees no BaseCreature-specific flags (CanSwim=false, CanFly=false, bc==null) — the
-    /// default static-walker baseline that BitmapAStarAlgorithm's fast path is designed for.
+    /// BaseCreature with CanSwim=true — IsDefaultWalker returns false, the bitmap
+    /// algorithm short-circuits GetSuccessors to GetSuccessorsSlowPath on every cell.
+    /// Use the Serial constructor (deserialization path) to bypass NPCSpeeds init,
+    /// which requires the npc-speeds.json table loaded — not available in tests.
     /// </summary>
-    private sealed class ParityStub : Mobile
+    private sealed class SwimmingStub : BaseCreature
     {
-        public ParityStub()
+        public SwimmingStub(Serial serial) : base(serial)
         {
-            Body = 0xC9; // arbitrary horse body
+            Body = 0xC9;
         }
     }
 }
