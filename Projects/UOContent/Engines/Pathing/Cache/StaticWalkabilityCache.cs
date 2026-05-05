@@ -81,4 +81,143 @@ public sealed class StaticWalkabilityCache
     /// canary observation window. Surfaced via GetStats().DivergencesShadowMode.
     /// </summary>
     internal void RecordDivergence() => _divergencesShadowMode++;
+
+    private const int ChunkSize = 16;
+
+    /// <summary>
+    /// Hot-path query. Returns the cached mask + 8 destination Z values for (map, x, y, sourceZ).
+    /// Returns false on off-map or multi-Z fallthrough; the caller should use the slow path.
+    /// </summary>
+    public bool TryGetMask(
+        Map map, int x, int y, sbyte sourceZ,
+        out byte mask,
+        out sbyte destZN, out sbyte destZNE, out sbyte destZE, out sbyte destZSE,
+        out sbyte destZS, out sbyte destZSW, out sbyte destZW, out sbyte destZNW,
+        out CacheHitKind hitKind
+    )
+    {
+        mask = 0;
+        destZN = destZNE = destZE = destZSE = destZS = destZSW = destZW = destZNW = 0;
+
+        if (map == null || map == Map.Internal || x < 0 || y < 0 || x >= map.Width || y >= map.Height)
+        {
+            hitKind = CacheHitKind.Fallthrough_OffMap;
+            _fallthroughOffMap++;
+            return false;
+        }
+
+        var chunkX = x >> 4;
+        var chunkY = y >> 4;
+        var key = EncodeKey(map.MapID, chunkX, chunkY);
+
+        var built = false;
+        if (!_chunks.TryGetValue(key, out var chunk))
+        {
+            chunk = BuildChunk(map, chunkX, chunkY);
+            _chunks[key] = chunk;
+            built = true;
+            _missesNotBuilt++;
+        }
+
+        chunk.LastTouchedTicks = Core.TickCount;
+
+        var cellIndex = ((y - (chunkY << 4)) << 4) | (x - (chunkX << 4));
+
+        if (chunk.IsCellMultiZ(cellIndex))
+        {
+            hitKind = CacheHitKind.Fallthrough_MultiZ;
+            _fallthroughMultiZ++;
+            return false;
+        }
+
+        mask = chunk.Mask[cellIndex];
+        destZN  = chunk.DestZN[cellIndex];
+        destZNE = chunk.DestZNE[cellIndex];
+        destZE  = chunk.DestZE[cellIndex];
+        destZSE = chunk.DestZSE[cellIndex];
+        destZS  = chunk.DestZS[cellIndex];
+        destZSW = chunk.DestZSW[cellIndex];
+        destZW  = chunk.DestZW[cellIndex];
+        destZNW = chunk.DestZNW[cellIndex];
+
+        if (built)
+        {
+            hitKind = CacheHitKind.Miss_NotBuilt;
+        }
+        else
+        {
+            hitKind = CacheHitKind.Hit;
+            _hits++;
+        }
+
+        return true;
+    }
+
+    private WalkabilityChunk BuildChunk(Map map, int chunkX, int chunkY)
+    {
+        var chunk = new WalkabilityChunk();
+        var sector = map.GetRealSector(chunkX, chunkY);
+        chunk.BuiltMultisVersion = sector.MultisVersion;
+
+        var baseX = chunkX << 4;
+        var baseY = chunkY << 4;
+
+        for (var dy = 0; dy < ChunkSize; dy++)
+        {
+            for (var dx = 0; dx < ChunkSize; dx++)
+            {
+                var x = baseX + dx;
+                var y = baseY + dy;
+                var cell = (dy << 4) | dx;
+
+                map.GetAverageZ(x, y, out _, out var avgZ, out _);
+                var sourceZ = (sbyte)avgZ;
+
+                var result = StaticWalkabilityBaker.ComputeMaskAt(map, x, y, sourceZ);
+
+                chunk.Mask[cell] = result.Mask;
+                chunk.BakedSourceZ[cell] = sourceZ;
+                chunk.DestZN[cell]  = result.DestZ_N;
+                chunk.DestZNE[cell] = result.DestZ_NE;
+                chunk.DestZE[cell]  = result.DestZ_E;
+                chunk.DestZSE[cell] = result.DestZ_SE;
+                chunk.DestZS[cell]  = result.DestZ_S;
+                chunk.DestZSW[cell] = result.DestZ_SW;
+                chunk.DestZW[cell]  = result.DestZ_W;
+                chunk.DestZNW[cell] = result.DestZ_NW;
+
+                // Multi-Z detection: count walkable surfaces at this cell.
+                if (CountWalkableSurfaces(map, x, y) > 1)
+                {
+                    chunk.MarkCellMultiZ(cell);
+                }
+            }
+        }
+
+        _buildsTotal++;
+        return chunk;
+    }
+
+    private static int CountWalkableSurfaces(Map map, int x, int y)
+    {
+        var count = 0;
+        foreach (var tile in map.Tiles.GetStaticAndMultiTiles(x, y))
+        {
+            var data = TileData.ItemTable[tile.ID & TileData.MaxItemValue];
+            if (data.Surface && !data.Impassable)
+            {
+                count++;
+            }
+        }
+
+        // Land itself counts as a surface unless impassable
+        var landTile = map.Tiles.GetLandTile(x, y);
+        var landFlags = TileData.LandTable[landTile.ID & TileData.MaxLandValue].Flags;
+        if (!landTile.Ignored && (landFlags & TileFlag.Impassable) == 0)
+        {
+            count++;
+        }
+
+        return count;
+    }
 }

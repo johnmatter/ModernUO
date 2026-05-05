@@ -1,3 +1,4 @@
+using Server;
 using Server.Engines.Pathing.Cache;
 using Xunit;
 
@@ -23,5 +24,70 @@ public class StaticWalkabilityCacheLifecycleTests
         Assert.Equal(0, stats.ResidentChunks);
         Assert.Equal(0L, stats.Hits);
         Assert.Equal(0L, stats.BuildsTotal);
+    }
+
+    [Fact]
+    public void TryGetMask_FirstQuery_BuildsChunkAndReturnsBakerOutput()
+    {
+        var cache = StaticWalkabilityCache.Instance;
+        cache.Clear();
+
+        var map = Map.Maps[1];
+        Assert.NotNull(map);
+
+        // Plan 2A pinned cell: (1500, 1600, z=10), mask=0xC1
+        var ok = cache.TryGetMask(
+            map, 1500, 1600, sourceZ: 10,
+            out var mask,
+            out var dN, out var dNE, out var dE, out var dSE,
+            out var dS, out var dSW, out var dW, out var dNW,
+            out var hitKind
+        );
+
+        Assert.True(ok);
+        Assert.Equal(CacheHitKind.Miss_NotBuilt, hitKind);
+        Assert.Equal((byte)0xC1, mask);
+        Assert.Equal((sbyte)10, dN);
+        Assert.Equal((sbyte)10, dW);
+        Assert.Equal((sbyte)10, dNW);
+
+        var stats = cache.GetStats();
+        Assert.Equal(1, stats.ResidentChunks);
+        Assert.Equal(1L, stats.MissesNotBuilt);
+        Assert.Equal(1L, stats.BuildsTotal);
+
+        // Second query of same cell → Hit
+        var ok2 = cache.TryGetMask(
+            map, 1500, 1600, sourceZ: 10,
+            out var mask2,
+            out _, out _, out _, out _, out _, out _, out _, out _,
+            out var hitKind2
+        );
+        Assert.True(ok2);
+        Assert.Equal(CacheHitKind.Hit, hitKind2);
+        Assert.Equal((byte)0xC1, mask2);
+
+        var stats2 = cache.GetStats();
+        Assert.Equal(1, stats2.ResidentChunks);
+        Assert.Equal(1L, stats2.Hits);
+    }
+
+    [Fact]
+    public void TryGetMask_OffMap_ReturnsFalseFallthrough()
+    {
+        var cache = StaticWalkabilityCache.Instance;
+        cache.Clear();
+
+        var map = Map.Maps[1];
+
+        var ok = cache.TryGetMask(
+            map, -1, -1, sourceZ: 0,
+            out var mask, out _, out _, out _, out _, out _, out _, out _, out _,
+            out var hitKind
+        );
+
+        Assert.False(ok);
+        Assert.Equal(CacheHitKind.Fallthrough_OffMap, hitKind);
+        Assert.Equal((byte)0, mask);
     }
 }
