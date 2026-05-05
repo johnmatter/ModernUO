@@ -236,4 +236,36 @@ public class StaticWalkabilityCacheLifecycleTests
         Assert.Equal(1, cache.GetStats().ResidentChunks);
         Assert.Equal(0L, cache.GetStats().EvictionsByDeactivation);
     }
+
+    [Fact]
+    public void LruCap_OverflowEvictsOldestChunks()
+    {
+        var cache = StaticWalkabilityCache.Instance;
+        cache.Clear();
+        cache.MaxResidentChunks = 4;
+
+        try
+        {
+            var map = Map.Maps[1];
+
+            // Build 5 distinct chunks by querying different sectors.
+            for (var i = 0; i < 5; i++)
+            {
+                var x = 1500 + (i * 16);
+                var y = 1600;
+                cache.TryGetMask(map, x, y, 10,
+                    out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
+                System.Threading.Thread.Sleep(2); // ensure LastTouchedTicks differs
+            }
+
+            cache.EnforceLruCap();
+
+            Assert.Equal(4, cache.GetStats().ResidentChunks);
+            Assert.True(cache.GetStats().EvictionsByLruCap >= 1L);
+        }
+        finally
+        {
+            cache.MaxResidentChunks = 8192;
+        }
+    }
 }

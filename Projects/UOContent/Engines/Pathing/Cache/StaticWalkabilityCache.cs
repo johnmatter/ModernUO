@@ -33,6 +33,9 @@ public sealed class StaticWalkabilityCache
 
     private StaticWalkabilityCache() { }
 
+    /// <summary>Hard cap on resident chunk count. Default 8192. Override for tests / ops.</summary>
+    public int MaxResidentChunks { get; set; } = 8192;
+
     /// <summary>
     /// Pack (mapId, chunkX, chunkY) into a single long key.
     /// Layout: [reserved 16][mapId 16][chunkX 16][chunkY 16].
@@ -125,6 +128,36 @@ public sealed class StaticWalkabilityCache
                 "Evicted {Count} chunk(s) by sector-deactivation; resident set now {Resident}",
                 keysToEvict.Count, _chunks.Count
             );
+        }
+
+        EnforceLruCap();
+    }
+
+    /// <summary>
+    /// If resident chunk count exceeds MaxResidentChunks, evict oldest-touched chunks
+    /// until the count is at or below the cap. Called from RunEvictionSweep and directly
+    /// from tests.
+    /// </summary>
+    public void EnforceLruCap()
+    {
+        var overflow = _chunks.Count - MaxResidentChunks;
+        if (overflow <= 0)
+        {
+            return;
+        }
+
+        // Snapshot to (key, lastTouched). Sort ascending by lastTouched. Evict the first `overflow`.
+        var snapshot = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<long, long>>(_chunks.Count);
+        foreach (var (k, c) in _chunks)
+        {
+            snapshot.Add(new System.Collections.Generic.KeyValuePair<long, long>(k, c.LastTouchedTicks));
+        }
+        snapshot.Sort((a, b) => a.Value.CompareTo(b.Value));
+
+        for (var i = 0; i < overflow; i++)
+        {
+            _chunks.Remove(snapshot[i].Key);
+            _evictionsByLruCap++;
         }
     }
 
