@@ -125,7 +125,9 @@ public sealed class StaticWalkabilityCache
                 chunk = BuildChunk(map, chunkX, chunkY);
                 _chunks[key] = chunk;
                 hitKindResult = CacheHitKind.Miss_DirtyRebuild;
-                _missesDirtyRebuild++;
+                // _missesDirtyRebuild++ moved into the success switch below to
+                // preserve the mutual-exclusivity invariant (a multi-Z fallthrough
+                // on a freshly dirty-rebuilt chunk must NOT count both counters).
             }
         }
 
@@ -155,10 +157,12 @@ public sealed class StaticWalkabilityCache
             case CacheHitKind.Miss_NotBuilt:
                 _missesNotBuilt++;
                 break;
+            case CacheHitKind.Miss_DirtyRebuild:
+                _missesDirtyRebuild++;
+                break;
             case CacheHitKind.Hit:
                 _hits++;
                 break;
-            // Miss_DirtyRebuild already counted at the rebuild site above.
         }
         hitKind = hitKindResult;
 

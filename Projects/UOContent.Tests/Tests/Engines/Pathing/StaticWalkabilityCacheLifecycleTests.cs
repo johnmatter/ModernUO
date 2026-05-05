@@ -123,5 +123,13 @@ public class StaticWalkabilityCacheLifecycleTests
         var stats = cache.GetStats();
         Assert.Equal(1L, stats.MissesDirtyRebuild);
         Assert.Equal(2L, stats.BuildsTotal);
+
+        // Mutual-exclusivity invariant: every successful TryGetMask hits exactly one
+        // outcome counter. Two queries above both returned true (the test cell is not
+        // multi-Z and not off-map), so the three outcome counters must sum to 2 and the
+        // fallthrough counters must be zero.
+        Assert.Equal(2L, stats.MissesNotBuilt + stats.MissesDirtyRebuild + stats.Hits);
+        Assert.Equal(0L, stats.FallthroughMultiZ);
+        Assert.Equal(0L, stats.FallthroughOffMap);
     }
 }
