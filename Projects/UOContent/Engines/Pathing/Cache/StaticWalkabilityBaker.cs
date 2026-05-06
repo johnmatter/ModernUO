@@ -9,16 +9,13 @@ namespace Server.Engines.Pathing.Cache;
 /// MovementImpl.Check (Movement.cs) minus the item and mobile collision phases.
 /// </summary>
 /// <remarks>
-/// Plan 2A scope (current): default ground walker only — assumes CanSwim=false,
-/// CanFly=false, CanOpenDoors=false, CantWalk=false. Single source-Z per cell.
+/// Default ground walker only — assumes CanSwim=false, CanFly=false, CantWalk=false.
 /// Diagonal corner-cut is NOT applied here; callers must AND the partner-cell results
 /// at query time per the creature rule (one cardinal partner walkable suffices).
-///
-/// Plan 2C will add: swim/door overlay bitmaps for capability-flag mobiles, multi-Z
-/// encoding for bridges/stairs/multi-floor houses.
-///
-/// Parity verified by StaticWalkabilityParityTests over two 32x32 Trammel regions
-/// (open plain and dense buildings) with no items/mobiles present.
+/// Multi-Z cells are handled at a higher level via the .swb file's strata table —
+/// the baker is invoked once per (cell, sourceZ) sample by
+/// <see cref="WalkabilityCacheBaker"/> when emitting strata, and once at the cell's
+/// chosen standing-Z for the regular Tier 3 record.
 /// </remarks>
 public static class StaticWalkabilityBaker
 {

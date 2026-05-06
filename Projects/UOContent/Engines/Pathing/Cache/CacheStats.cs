@@ -34,14 +34,16 @@ public readonly struct CacheStats(
 
     /// <summary>
     /// Number of chunk-miss resolutions served from a precomputed <c>.swb</c> file
-    /// (Tier 3 read or Tier 0 synthesis) rather than the runtime baker. Plan 2E.1.B.
+    /// (Tier 0 synthesis, Tier 1 broadcast, Tier 2 blit, or Tier 3 blit) rather than
+    /// the runtime baker.
     /// </summary>
     public readonly long LoadedFromFile = loadedFromFile;
 
     /// <summary>
-    /// Tier 4 PoC: number of fallthrough cases served by the in-memory (cell, sourceZ)
-    /// memo instead of dispatching to the slow path. Each Tier 4 hit replaces a slow-path
-    /// dispatch — same correctness, ~40× faster per cell.
+    /// Number of multi-Z / source-Z fallthroughs absorbed by Tier 4 strata — either
+    /// the chunk's per-cell strata section (file-loaded) or the in-memory fallback
+    /// memo. Each Tier 4 hit replaces a slow-path dispatch — same correctness,
+    /// ~40× faster per cell.
     /// </summary>
     public readonly long Tier4Hits = tier4Hits;
 }

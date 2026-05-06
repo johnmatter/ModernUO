@@ -6,12 +6,18 @@ namespace Server.Engines.Pathing.Cache;
 
 /// <summary>
 /// Singleton store of per-chunk static walkability data. Chunks correspond to
-/// Map.SectorSize = 16; key encoding packs (mapId, chunkX, chunkY) into a long.
-/// Lazily built on first query; invalidated by version-check vs Sector.MultisVersion;
-/// evicted by CacheEvictionTimer when owning sector deactivates past the grace period.
+/// <c>Map.SectorSize = 16</c>; key encoding packs (mapId, chunkX, chunkY) into a long.
+/// Chunks are lazily resolved on first query — either from a registered
+/// <see cref="PrecomputedCacheFile"/> or by running the runtime baker. Stale chunks
+/// are detected via <c>Sector.MultisVersion</c> and rebuilt; long-resident chunks
+/// are evicted by <see cref="CacheEvictionTimer"/> after the owning sector has been
+/// inactive past the grace period.
 ///
-/// Plan 2B scope: default ground walker only. Cells with multi-Z surfaces and queries
-/// for non-default-walker mobiles route to the existing MovementImpl slow path.
+/// Models the default ground walker. Mobiles that swim or fly route to the
+/// MovementImpl slow path before consulting the cache (see
+/// <see cref="Server.PathAlgorithms.BitmapAStarAlgorithm"/>'s IsDefaultWalker).
+/// Cells with multiple walkable surfaces are handled by the Tier 4 strata table
+/// (per-cell, per-source-Z answers baked into the .swb file).
 /// </summary>
 public sealed class StaticWalkabilityCache
 {
@@ -41,16 +47,18 @@ public sealed class StaticWalkabilityCache
     private long _buildsTotal;
     private long _loadedFromFile;
 
-    // Tier 4 PoC (in-memory). Maps (mapId, x, y, sourceZ) → 9-byte packed answer
-    // (1 byte mask + 8 sbyte destZs). Populated by BuildTier4ForRegion. Consulted
-    // by TryGetMask just before returning a fallthrough — converts what would have
-    // been a slow-path dispatch into a cache hit. No file-format coupling yet; if
-    // viable, this graduates to a baked Tier 4 record.
+    // Tier 4 fallback memo (in-memory). Same purpose as the .swb file's strata
+    // section: maps (mapId, x, y, sourceZ) → packed (mask + 8 destZs). Used when the
+    // file-borne strata aren't present (e.g. runtime-baker chunk, or boot-time
+    // pre-warm path). The file-format strata on each WalkabilityChunk (see
+    // <see cref="WalkabilityChunk.Strata"/>) is consulted first; this dictionary
+    // is the secondary layer.
     private readonly Dictionary<long, byte[]> _tier4Memo = new();
     private long _tier4Hits;
 
-    // PoC diagnostic: capture (x, y, sourceZ) of any fallthrough that the memo couldn't
-    // answer. Drained by tests to see what we're missing. Disabled by default.
+    // Diagnostic: capture (x, y, sourceZ) of any fallthrough that no strata layer
+    // could answer. Drained by tests. Disabled by default — call EnableTier4MissLogging
+    // to start collecting.
     private List<(int x, int y, sbyte sourceZ, byte hitKind)> _tier4MissLog;
     public void EnableTier4MissLogging()
     {
@@ -349,8 +357,8 @@ public sealed class StaticWalkabilityCache
 
         if (chunk.IsCellMultiZ(cellIndex))
         {
-            // Tier 4: consult the chunk's per-cell strata first (v5 file-loaded), then
-            // fall back to the in-memory memo (PoC / boot-time-warmup path).
+            // Tier 4: consult the chunk's per-cell strata first (file-loaded, v6+),
+            // then fall back to the in-memory memo for runtime-baker chunks.
             if (TryStrataHit(chunk, cellIndex, sourceZ,
                     out mask,
                     out destZN, out destZNE, out destZE, out destZSE,
@@ -370,20 +378,18 @@ public sealed class StaticWalkabilityCache
             return false;
         }
 
-        // Source-Z guard (Plan 2C Part 2.1): the cache stores one answer per cell, baked
-        // for sourceZ == BakedSourceZ. Queries with a different source-Z would diverge from
-        // the slow path. StepHeight tolerance accepts the engine's own per-step Z change
-        // envelope (1-unit Z jitter from incremental movement is OK).
-        // EXPERIMENT confirmed (Plan 2D): loosening tolerance beyond StepHeight breaks parity
-        // — the cache mask was baked at BakedSourceZ exactly, and tile reachability shifts at
-        // step-height boundaries. StepHeight is the right (correctness-preserving) value.
+        // Source-Z guard: the cache stores one answer per cell, baked for sourceZ ==
+        // BakedSourceZ. Queries with a different source-Z would diverge from the slow
+        // path. StepHeight tolerance accepts the engine's own per-step Z change envelope
+        // (1-unit Z jitter from incremental movement is OK). Loosening beyond StepHeight
+        // breaks parity — the cache mask was baked at BakedSourceZ exactly, and tile
+        // reachability shifts at step-height boundaries.
         if (Math.Abs(sourceZ - chunk.BakedSourceZ[cellIndex]) > StepHeight)
         {
-            // Tier 4: strata lookup also covers source-Z mismatch on cells that aren't
-            // marked multi-Z but where the bake's chosen surface differs from the query Z.
-            // (Strata are only populated for multi-Z cells, so this normally returns false
-            // and we fall through to the in-memory memo — kept as a layer for the PoC and
-            // boot-warmup approach.)
+            // Tier 4 strata also cover source-Z mismatch — the bake stamps the broader
+            // multi-Z bit on cells with multiple walkable surfaces, so a query at the
+            // upper-floor Z still finds an answer here even though BakedSourceZ stores
+            // the lower-floor surface.
             if (TryStrataHit(chunk, cellIndex, sourceZ,
                     out mask,
                     out destZN, out destZNE, out destZE, out destZSE,
@@ -435,10 +441,11 @@ public sealed class StaticWalkabilityCache
         return true;
     }
 
-    // ── Tier 4 PoC ──────────────────────────────────────────────────────────────────────────
-    // Layout decision (PoC): a flat in-memory dictionary keyed by (mapId, x, y, sourceZ)
-    // packed into a long. For 716 entries in the brit-inn region the dictionary footprint
-    // is ~50 KB — small. Production would graduate this to a Tier 4 chunk record on disk.
+    // ── Tier 4 fallback memo ────────────────────────────────────────────────────────────────
+    // In-memory map of (mapId, x, y, sourceZ) → packed (mask + 8 destZs) used to cover
+    // chunks that don't ship a strata section (runtime-baked chunks, or scenarios where
+    // the operator hasn't yet baked .swb files). The .swb file's per-chunk strata is the
+    // primary path; this is the secondary layer.
 
     private static long Tier4Key(int mapId, int x, int y, sbyte sourceZ)
     {
@@ -450,7 +457,7 @@ public sealed class StaticWalkabilityCache
     }
 
     /// <summary>
-    /// Tier 4 PoC: pre-resolve every cell in a square region around <paramref name="centerX"/>,
+    /// Pre-resolve every cell in a square region around <paramref name="centerX"/>,
     /// <paramref name="centerY"/> for the given <paramref name="sourceZ"/>. Cells that the cache
     /// can answer directly are skipped; cells that fall through are slow-path-resolved (via
     /// <see cref="Server.Movement.Movement.CheckMovement"/> per direction) and the answer is
@@ -581,8 +588,8 @@ public sealed class StaticWalkabilityCache
     }
 
     /// <summary>
-    /// Tier 4 PoC: lookup a pre-resolved (cell, sourceZ) answer in the memo. Returns
-    /// true and populates the out-params on hit.
+    /// Lookup a pre-resolved (cell, sourceZ) answer in the in-memory Tier 4 memo.
+    /// Returns true and populates the out-params on hit.
     /// </summary>
     private bool TryTier4Hit(
         int mapId, int x, int y, sbyte sourceZ,
@@ -692,9 +699,12 @@ public sealed class StaticWalkabilityCache
                 chunk.DestZW[cell]  = result.DestZ_W;
                 chunk.DestZNW[cell] = result.DestZ_NW;
 
-                // Multi-Z detection (Plan 2C Part 1): Z-aware reachability check.
-                // A cell is multi-Z only if >=2 surfaces are reachable from standingZ —
-                // mirrors the baker's CheckStaticStep filter so we don't over-mark.
+                // Multi-Z detection: a cell is marked multi-Z only if ≥2 surfaces are
+                // reachable from the standing Z, mirroring CheckStaticStep so we don't
+                // over-mark. Runtime-built chunks don't ship strata; multi-Z cells here
+                // fall through to MovementImpl. (File-loaded chunks use the broader
+                // CountAllWalkableSurfaces heuristic in WalkabilityCacheBaker plus the
+                // strata table, so file-mode chunks rarely fall through.)
                 if (CountReachableSurfaces(map, x, y, standingZ) > 1)
                 {
                     chunk.MarkCellMultiZ(cell);
@@ -711,7 +721,7 @@ public sealed class StaticWalkabilityCache
     /// plus walkable land. Does NOT verify vertical separation (creature standability gap).
     /// Over-counting is safe — false positives route the cell to the MovementImpl slow
     /// path harmlessly. Under-counting would be dangerous (would let the cache answer
-    /// for a multi-Z cell). True multi-Z encoding is deferred to Plan 2C.
+    /// for a multi-Z cell with the wrong surface).
     ///
     /// Plan 2C Part 1: kept around for diagnostic comparison only — production code
     /// uses CountReachableSurfaces below.

@@ -84,10 +84,11 @@ namespace Server
         }
 
         /// <summary>
-        /// Plan 2E.1.B — at server boot, look for pre-baked <c>&lt;mapId&gt;.swb</c> files
-        /// in <c>&lt;BaseDirectory&gt;/Data/Pathfinding/</c> and register them with the
+        /// At server boot, look for pre-baked <c>&lt;mapId&gt;.swb</c> files in
+        /// <c>&lt;BaseDirectory&gt;/Data/Pathfinding/</c> and register them with the
         /// runtime cache. Missing files are logged at info level and skipped — the
-        /// runtime baker remains the canonical fallback.
+        /// runtime baker remains the canonical fallback. Operators can produce the
+        /// files in-game with the <c>[BuildPathingCache</c> admin command.
         /// </summary>
         private static void LoadPrecomputedWalkabilityCaches()
         {

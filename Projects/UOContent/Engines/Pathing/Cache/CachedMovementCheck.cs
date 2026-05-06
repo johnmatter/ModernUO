@@ -18,11 +18,12 @@ public enum CheckHitKind : byte
 /// OR-rule). Partner cells share the source mask byte, so no neighbor-chunk lookup
 /// is needed.
 ///
-/// Routed to the slow path via NonDefaultWalker:
+/// Routed to the slow path via <see cref="CheckHitKind.NonDefaultWalker"/>:
 ///   - non-GM Players (MovementImpl uses the strict AND-rule for diagonals; the cache
 ///     only models the OR-rule, so player movement MUST go through the slow path)
-///   - BaseCreatures with CanSwim, CanFly, CanOpenDoors, or CanMoveOverObstacles
-///     (Plan 2C will add overlay bitmaps for the capability flags)
+///   - BaseCreatures with CanSwim or CanFly — these capabilities change how static
+///     tiles are interpreted (water becomes walkable, hover-over tiles activate),
+///     and the cache models a single ground-walker answer per cell.
 /// </summary>
 public static class CachedMovementCheck
 {
