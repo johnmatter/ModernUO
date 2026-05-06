@@ -43,7 +43,6 @@ public sealed class StaticWalkabilityCache
     private long _fallthroughSourceZMismatch;
     private long _evictionsByDeactivation;
     private long _evictionsByLruCap;
-    private long _divergencesShadowMode;
     private long _buildsTotal;
     private long _loadedFromFile;
 
@@ -93,7 +92,6 @@ public sealed class StaticWalkabilityCache
         fallthroughSourceZMismatch: _fallthroughSourceZMismatch,
         evictionsByDeactivation: _evictionsByDeactivation,
         evictionsByLruCap: _evictionsByLruCap,
-        divergencesShadowMode: _divergencesShadowMode,
         buildsTotal: _buildsTotal,
         loadedFromFile: _loadedFromFile,
         tier4Hits: _tier4Hits
@@ -197,7 +195,6 @@ public sealed class StaticWalkabilityCache
         _fallthroughSourceZMismatch = 0;
         _evictionsByDeactivation = 0;
         _evictionsByLruCap = 0;
-        _divergencesShadowMode = 0;
         _buildsTotal = 0;
         _loadedFromFile = 0;
         _tier4Hits = 0;
@@ -292,13 +289,6 @@ public sealed class StaticWalkabilityCache
         chunkX = (int)((key >> 16) & 0xFFFF);
         chunkY = (int)(key & 0xFFFF);
     }
-
-    /// <summary>
-    /// Increment the shadow-mode divergence counter. Called by CachedMovementCheck
-    /// (Task 10+) when the cache's answer disagrees with MovementImpl during the
-    /// canary observation window. Surfaced via GetStats().DivergencesShadowMode.
-    /// </summary>
-    internal void RecordDivergence() => _divergencesShadowMode++;
 
     private const int ChunkSize = 16;
 

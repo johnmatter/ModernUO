@@ -14,7 +14,6 @@ public readonly struct CacheStats(
     long fallthroughSourceZMismatch,
     long evictionsByDeactivation,
     long evictionsByLruCap,
-    long divergencesShadowMode,
     long buildsTotal,
     long loadedFromFile,
     long tier4Hits
@@ -29,7 +28,6 @@ public readonly struct CacheStats(
     public readonly long FallthroughSourceZMismatch = fallthroughSourceZMismatch;
     public readonly long EvictionsByDeactivation = evictionsByDeactivation;
     public readonly long EvictionsByLruCap = evictionsByLruCap;
-    public readonly long DivergencesShadowMode = divergencesShadowMode;
     public readonly long BuildsTotal = buildsTotal;
 
     /// <summary>

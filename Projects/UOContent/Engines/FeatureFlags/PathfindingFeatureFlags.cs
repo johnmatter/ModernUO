@@ -1,16 +1,15 @@
 namespace Server.Systems.FeatureFlags;
 
 /// <summary>
-/// Static boolean flags for pathfinding cache integration. Default OFF — when both
-/// flags are off, MovementImpl.CheckMovement is unaffected (single load + branch-not-taken).
-///
-/// PathfindingCacheShadow:           query the cache and record hits/misses/divergences
-///                                   without affecting movement decisions.
-/// PathfindingCacheUseForMovement:   substitute the cache answer when it returns a clean
-///                                   default-walker hit; fall through to slow path otherwise.
+/// Static boolean flag controlling whether <see cref="Server.Movement.MovementImpl"/>
+/// substitutes a cache answer for a clean default-walker hit before falling through to
+/// the slow path. Default OFF — when off, CheckMovement does a single load and a
+/// branch-not-taken before going straight to the slow path. Toggle on to engage the
+/// cache integration on the slow-path side; default-walker pathfinds via
+/// <see cref="Server.PathAlgorithms.BitmapAStarAlgorithm"/> always use the cache
+/// regardless of this flag.
 /// </summary>
 public static class PathfindingFeatureFlags
 {
-    public static bool PathfindingCacheShadow { get; set; }
     public static bool PathfindingCacheUseForMovement { get; set; }
 }

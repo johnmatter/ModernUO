@@ -41,32 +41,14 @@ namespace Server.Movement
 
         public bool CheckMovement(Mobile m, Map map, Point3D loc, Direction d, out int newZ)
         {
-            var shadow = PathfindingFeatureFlags.PathfindingCacheShadow;
-            var useCache = PathfindingFeatureFlags.PathfindingCacheUseForMovement;
-
-            if (shadow || useCache)
+            if (PathfindingFeatureFlags.PathfindingCacheUseForMovement)
             {
                 var cacheOk = CachedMovementCheck.TryCheck(m, map, loc, d, out var cachedZ, out var hitKind);
-
-                // Shadow recording is intentionally bypassed once useCache is on:
-                // useCache should only be enabled after shadow has validated parity, so
-                // post-commit divergence monitoring is moot and the perf win matters more.
-                if (hitKind == CheckHitKind.Hit && useCache)
+                if (hitKind == CheckHitKind.Hit)
                 {
                     newZ = cachedZ;
                     return cacheOk;
                 }
-
-                var slowOk = CheckSlowPath(m, map, loc, d, out var slowZ);
-
-                if (shadow && hitKind == CheckHitKind.Hit
-                    && (cacheOk != slowOk || (cacheOk && cachedZ != slowZ)))
-                {
-                    StaticWalkabilityCache.Instance.RecordDivergence();
-                }
-
-                newZ = slowZ;
-                return slowOk;
             }
 
             return CheckSlowPath(m, map, loc, d, out newZ);

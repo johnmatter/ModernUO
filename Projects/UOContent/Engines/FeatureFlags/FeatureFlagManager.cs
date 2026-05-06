@@ -977,7 +977,6 @@ public static class FeatureFlagManager
             "passive_detect_hidden"  => ContentFeatureFlags.PassiveDetectHidden = enabled,
 
             // Pathfinding flags
-            "pathfinding_cache_shadow"           => PathfindingFeatureFlags.PathfindingCacheShadow = enabled,
             "pathfinding_cache_use_for_movement" => PathfindingFeatureFlags.PathfindingCacheUseForMovement = enabled,
         };
     }

@@ -8,30 +8,23 @@ namespace Server.Tests.Pathfinding;
 public class PathfindingFeatureFlagsTests
 {
     [Fact]
-    public void Defaults_AreOff()
+    public void Default_IsOff()
     {
-        // Note: order of test execution may have toggled these; reset for the assertion
-        // and confirm the flags are set-able + readable.
-        PathfindingFeatureFlags.PathfindingCacheShadow = false;
+        // Reset for the assertion in case earlier tests toggled the flag.
         PathfindingFeatureFlags.PathfindingCacheUseForMovement = false;
-
-        Assert.False(PathfindingFeatureFlags.PathfindingCacheShadow);
         Assert.False(PathfindingFeatureFlags.PathfindingCacheUseForMovement);
     }
 
     [Fact]
-    public void Setters_RoundTrip()
+    public void Setter_RoundTrips()
     {
         try
         {
-            PathfindingFeatureFlags.PathfindingCacheShadow = true;
             PathfindingFeatureFlags.PathfindingCacheUseForMovement = true;
-            Assert.True(PathfindingFeatureFlags.PathfindingCacheShadow);
             Assert.True(PathfindingFeatureFlags.PathfindingCacheUseForMovement);
         }
         finally
         {
-            PathfindingFeatureFlags.PathfindingCacheShadow = false;
             PathfindingFeatureFlags.PathfindingCacheUseForMovement = false;
         }
     }
